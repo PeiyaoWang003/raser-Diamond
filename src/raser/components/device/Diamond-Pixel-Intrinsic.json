@@ -1,0 +1,222 @@
+{
+  "det_name": "Diamond-Pixel-Intrinsic",
+  "det_model": "pixel",
+  "material": "Diamond",
+  "l_x": 4500,
+  "l_y": 4500,
+  "l_z": 500,
+  "x_ele_num": 3,
+  "y_ele_num": 3,
+  "p_x": 1500,
+  "p_y": 1500,
+  "pixel_geometry": {
+    "gap_x_um": 100,
+    "gap_y_um": 100
+  },
+  "mesh_generation": {
+    "lateral_step_um": 200,
+    "depth_step_um": 50,
+    "surface_step_um": 25
+  },
+  "doping": {
+    "Acceptors": "0",
+    "Donors": "0"
+  },
+  "bias": {
+    "electrode": "backplane",
+    "voltage": 300
+  },
+  "temperature": 300,
+  "area_factor": 1,
+  "default_dimension": 3,
+  "field_dimension": 3,
+  "field_source": "devsim",
+  "relative_permittivity": 5.7,
+  "capacitance_pF": 0.1978379724892032,
+  "vector_delta_t": 2e-11,
+  "enable_gain": false,
+  "enable_trapping": true,
+  "enable_lifetime_decay": false,
+  "field_shift_x": 0,
+  "field_shift_y": 0,
+  "read_out_contact": [
+    {
+      "name": "pixel_0_0",
+      "x_span": 0,
+      "y_span": 0
+    },
+    {
+      "name": "pixel_1_0",
+      "x_span": 0,
+      "y_span": 0
+    },
+    {
+      "name": "pixel_2_0",
+      "x_span": 0,
+      "y_span": 0
+    },
+    {
+      "name": "pixel_0_1",
+      "x_span": 0,
+      "y_span": 0
+    },
+    {
+      "name": "pixel_1_1",
+      "x_span": 0,
+      "y_span": 0
+    },
+    {
+      "name": "pixel_2_1",
+      "x_span": 0,
+      "y_span": 0
+    },
+    {
+      "name": "pixel_0_2",
+      "x_span": 0,
+      "y_span": 0
+    },
+    {
+      "name": "pixel_1_2",
+      "x_span": 0,
+      "y_span": 0
+    },
+    {
+      "name": "pixel_2_2",
+      "x_span": 0,
+      "y_span": 0
+    }
+  ],
+  "mesh": {
+    "gmsh_mesh": {
+      "file": "diamond_pixel/diamond_pixel.msh",
+      "region": [
+        {
+          "material": "Diamond",
+          "region": "Diamond-Pixel-Intrinsic",
+          "gmsh_name": "Diamond_Pixel"
+        }
+      ],
+      "contact": [
+        {
+          "name": "backplane",
+          "region": "Diamond-Pixel-Intrinsic",
+          "material": "metal",
+          "gmsh_name": "backplane"
+        },
+        {
+          "name": "pixel_0_0",
+          "region": "Diamond-Pixel-Intrinsic",
+          "material": "metal",
+          "gmsh_name": "pixel_0_0"
+        },
+        {
+          "name": "pixel_1_0",
+          "region": "Diamond-Pixel-Intrinsic",
+          "material": "metal",
+          "gmsh_name": "pixel_1_0"
+        },
+        {
+          "name": "pixel_2_0",
+          "region": "Diamond-Pixel-Intrinsic",
+          "material": "metal",
+          "gmsh_name": "pixel_2_0"
+        },
+        {
+          "name": "pixel_0_1",
+          "region": "Diamond-Pixel-Intrinsic",
+          "material": "metal",
+          "gmsh_name": "pixel_0_1"
+        },
+        {
+          "name": "pixel_1_1",
+          "region": "Diamond-Pixel-Intrinsic",
+          "material": "metal",
+          "gmsh_name": "pixel_1_1"
+        },
+        {
+          "name": "pixel_2_1",
+          "region": "Diamond-Pixel-Intrinsic",
+          "material": "metal",
+          "gmsh_name": "pixel_2_1"
+        },
+        {
+          "name": "pixel_0_2",
+          "region": "Diamond-Pixel-Intrinsic",
+          "material": "metal",
+          "gmsh_name": "pixel_0_2"
+        },
+        {
+          "name": "pixel_1_2",
+          "region": "Diamond-Pixel-Intrinsic",
+          "material": "metal",
+          "gmsh_name": "pixel_1_2"
+        },
+        {
+          "name": "pixel_2_2",
+          "region": "Diamond-Pixel-Intrinsic",
+          "material": "metal",
+          "gmsh_name": "pixel_2_2"
+        }
+      ]
+    }
+  },
+  "irradiation": {
+    "irradiation_model": "DiamondIntrinsic",
+    "irradiation_flux": 0
+  },
+  "trapping_model": {
+    "enabled": true,
+    "lifetime_enabled": false,
+    "mode": "deterministic",
+    "trapping_rate_scale": {
+      "electron": 1,
+      "hole": 1
+    },
+    "spatial_variation": {
+      "enabled": false
+    }
+  },
+  "diamond_intrinsic": {
+    "description": "Non-irradiated scCVD N/NVH effective growth-trap sensitivity model. NVH=Ev+0.9 eV is a representative point in a reported 0.6-1.2 eV interval. Density and capture cross sections require calibration.",
+    "density_scale": 1,
+    "levels": [
+      {
+        "name": "NVHAcceptor",
+        "kind": "acceptor",
+        "energy_from_band_ev": 0.9,
+        "density_cm3": 100000000000.0,
+        "sigma_n_cm2": 1e-15,
+        "sigma_p_cm2": 1e-15
+      },
+      {
+        "name": "NitrogenDonor",
+        "kind": "donor",
+        "energy_from_band_ev": 1.7,
+        "density_cm3": 100000000000.0,
+        "sigma_n_cm2": 1e-15,
+        "sigma_p_cm2": 1e-15
+      }
+    ],
+    "references": [
+      "https://arxiv.org/abs/0909.1190",
+      "https://arxiv.org/abs/physics/0409120"
+    ]
+  },
+  "field": {
+    "solver": {
+      "initial": {
+        "maximum_iterations": 300,
+        "relative_error": 1e-06
+      },
+      "voltage_step": {
+        "initial": 0.05,
+        "maximum": 0.5,
+        "increase_factor": 1.2,
+        "decrease_factor": 0.5,
+        "maximum_iterations": 200,
+        "relative_error": 1e-06
+      }
+    }
+  },
+  "carrier_floor": 1.0
+}

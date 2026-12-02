@@ -7,6 +7,9 @@ from .energy_resolution import read_events, compute_energy_resolution, draw_fit_
 from .sweep import run_simulation, energy_resolution_calculation
 import json
 import time
+from pathlib import Path
+
+from raser.supports.paths import work_root
 
 def _prepare(kwargs):
     """设置默认参数和路径"""
@@ -35,6 +38,52 @@ def _prepare(kwargs):
 def run(kwargs):
     """主入口"""
     my_d = _prepare(kwargs)
+
+    # ``raser sweep -e MIM-Diamond`` analyzes the timestamp-angle ROOT runs
+    # already produced by signal jobs.  It must not use the legacy fixed
+    # ``subfolder_path`` from the device JSON.
+    if kwargs.get('energy_resolution'):
+        signal_root = kwargs.get('signal_root')
+        if signal_root is None and kwargs.get('subfolder_path') is None:
+            configured_value = getattr(my_d, 'subfolder_path', None)
+            if not configured_value:
+                signal_root = Path(work_root()) / my_d.det_name / 'signal'
+            else:
+                configured_path = Path(str(configured_value)).expanduser()
+                # ``subfolder_path`` historically pointed at ``batch`` for a
+                # single run.  For angle analysis it may instead point at a
+                # directory containing all angle runs.
+                signal_root = (
+                    configured_path.parent
+                    if configured_path.name.lower() == 'batch'
+                    else configured_path
+                )
+                if not signal_root.exists():
+                    raise FileNotFoundError(
+                        'Configured subfolder_path does not exist: '
+                        f'{signal_root}. Use --signal-root to specify the '
+                        'directory containing the angle runs.'
+                    )
+            kwargs['signal_root'] = str(signal_root)
+        sweep_list, eres_list = energy_resolution_calculation(kwargs)
+
+        analysis_path = kwargs.get('analysis_path')
+        if analysis_path:
+            import matplotlib.pyplot as plt
+
+            plt.figure(figsize=(8, 5))
+            plt.plot(sweep_list, [100.0 * value for value in eres_list], 'o-')
+            plt.xlabel('incidence angle (deg)')
+            plt.ylabel(
+                'energy resolution in +/- %.1f%% peak window (%%)'
+                % float(kwargs.get('peak_window_percent', 5.0))
+            )
+            plt.grid(alpha=0.3)
+            plt.tight_layout()
+            plt.savefig(Path(analysis_path) / 'energy_resolution_vs_angle.pdf')
+            plt.close()
+        print('Energy-resolution analysis completed.')
+        return eres_list
 
     # 如果是扫描模式
     if kwargs.get('sweep'):

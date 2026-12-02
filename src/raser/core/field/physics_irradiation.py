@@ -9,6 +9,7 @@ Description:  physics_irradiation.py
 '''
 import math
 import devsim
+from .physics_diamond_intrinsic import create_intrinsic_models
 from .model_create import *
 
 
@@ -139,6 +140,9 @@ def CreateIrradiation(
     flux=1e15,
     custom_defect=None,
 ):
+    if label == "DiamondIntrinsic":
+        return create_intrinsic_models(device, region, flux)
+
     model_map = {
         "XingChen": CreateIrradiationModel_XingChen,
         "Perugia": CreateIrradiationModel_Perugia,
@@ -148,7 +152,26 @@ def CreateIrradiation(
         "Diamond3Level": CreateIrradiationModel_Diamond3Level,
     }
 
-    if label in model_map:
+    # ``CommonDefect`` is shared by the SiC and diamond device examples.
+    # Select the material-specific intrinsic table instead of silently
+    # applying the SiC energies to diamond.  The previous implementation
+    # also gave the diamond table no N_t0, so a zero-fluence run created no
+    # defects at all.
+    if label == "CommonDefect":
+        material = str(
+            devsim.get_material(device=device, region=region)
+        ).strip()
+        if material == "Diamond":
+            defects = CreateIntrinsicModel_DiamondCommonDefect(
+                device,
+                region,
+            )
+        else:
+            defects = CreateIntrinsicModel_SiCCommonDefect(
+                device,
+                region,
+            )
+    elif label in model_map:
         defects = model_map[label](device, region)
     elif custom_defect is not None:
         defects = custom_defect
@@ -158,7 +181,13 @@ def CreateIrradiation(
         )
 
     flux = max(float(flux), 0.0)
-    is_diamond = label in ("Diamond", "Diamond3Level")
+    material = str(
+        devsim.get_material(device=device, region=region)
+    ).strip()
+    is_diamond = (
+        material == "Diamond"
+        and label in ("CommonDefect", "Diamond", "Diamond3Level")
+    )
 
     if is_diamond:
         devsim.set_parameter(
@@ -655,3 +684,71 @@ def CreateIntrinsicModel_SiCCommonDefect(device, region):
     defects.append({"name" : "EH67", "E_t_ev" : 1.63-1.65, "g_int" : 1, "sigma_n_irr" : 2e-17, "sigma_p_irr" : 3e-17,})
 
     return defects
+
+def CreateIntrinsicModel_DiamondCommonDefect(device, region):
+    """
+    Diamond intrinsic defect model.
+
+    Energy reference:
+        Ev = -Eg / 2
+        Ec = +Eg / 2
+        E_t_ev is measured from the middle of the band gap.
+
+    Literature-based energy levels:
+        B acceptor:        Ev + 0.37 eV
+        substitutional N: Ec - 1.70 eV
+        vacancy-related:   approximately Ev + 2.0 eV
+
+    N_t0 and capture cross sections are starting values and should
+    be fitted using the unirradiated detector IV/TCT/CCE data.
+    """
+
+    Eg = 5.47  # diamond band gap, eV
+
+    return [
+        {
+            "name": "BoronAcceptor",
+
+            # Boron acceptor level: Ev + 0.37 eV
+            "E_t_ev": -Eg / 2.0 + 0.37,
+
+            # Approximately 1 ppb
+            "N_t0": 2.0e14,
+            "g_int": 0.0,
+
+            # cm^2
+            "sigma_n_irr": 1.0e-15,
+            "sigma_p_irr": 2.0e-14,
+        },
+        {
+            "name": "SubstitutionalNitrogen_P1",
+
+            # Substitutional nitrogen donor: Ec - 1.70 eV
+            "E_t_ev": Eg / 2.0 - 1.70,
+
+            # Approximately 3 ppb
+            "N_t0": 5.0e14,
+            "g_int": 0.0,
+
+            # cm^2
+            "sigma_n_irr": 2.0e-14,
+            "sigma_p_irr": 1.0e-15,
+        },
+        {
+            "name": "VacancyRelated",
+
+            # Vacancy-related electrical deep level:
+            # approximate value Ev + 2.0 eV.
+            # The GR1 optical transition at 1.673 eV should not
+            # be directly interpreted as an electrical trap level.
+            "E_t_ev": -Eg / 2.0 + 2.00,
+
+            # Approximately 0.6 ppb
+            "N_t0": 1.0e14,
+            "g_int": 0.0,
+
+            # cm^2
+            "sigma_n_irr": 1.0e-14,
+            "sigma_p_irr": 1.0e-14,
+        },
+    ]

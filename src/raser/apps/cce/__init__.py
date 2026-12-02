@@ -9,7 +9,7 @@ from .workflow import build_plan
 from .workflow import load_defaults
 
 DEFAULT_FIELD = "default"
-DEFAULT_EVENTS_PER_JOB = 10
+DEFAULT_EVENTS_PER_JOB = 1
 
 
 def _prepare(kwargs):

@@ -7,12 +7,99 @@
 @version    : 1.0
 '''
 from array import array
+import csv
+import os
 import time
 
 import ROOT
 ROOT.gROOT.SetBatch(True)
 
 from raser.supports.output import output
+
+
+def _write_carrier_paths_csv(my_d, my_g4, my_current, path):
+    """Persist the carrier and selected particle paths for later plotting."""
+    os.makedirs(path, exist_ok=True)
+    output_path = os.path.join(path, "carrier_paths.csv")
+    fields = ("object", "carrier_index", "step", "x_um", "y_um", "z_um", "time_s")
+
+    def rows_for(system, label):
+        for carrier_index, path_data in enumerate(getattr(system, "paths", ())):
+            for step, point in enumerate(path_data):
+                if len(point) < 3:
+                    continue
+                yield {
+                    "object": label,
+                    "carrier_index": carrier_index,
+                    "step": step,
+                    "x_um": float(point[0]),
+                    "y_um": float(point[1]),
+                    "z_um": float(point[2]),
+                    "time_s": float(point[3]) if len(point) > 3 else "",
+                }
+
+    with open(output_path, "w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        for system, label in (
+            (getattr(my_current, "hole_system", None), "Holes"),
+            (getattr(my_current, "electron_system", None), "Electrons"),
+        ):
+            if system is not None:
+                writer.writerows(rows_for(system, label))
+
+        gain_current = getattr(my_current, "gain_current", None)
+        if gain_current is not None:
+            for system, label in (
+                (getattr(gain_current, "hole_system", None), "Gain Holes"),
+                (getattr(gain_current, "electron_system", None), "Gain Electrons"),
+            ):
+                if system is not None:
+                    writer.writerows(rows_for(system, label))
+
+        selected_batch = getattr(my_g4, "selected_batch_number", 0)
+        track_events = getattr(my_g4, "track_steps", ())
+        tracks = (
+            track_events[selected_batch]
+            if 0 <= selected_batch < len(track_events)
+            else {}
+        )
+        if tracks:
+            for track_id, track_data in tracks.items():
+                for step, point in enumerate(track_data.get("positions", ())):
+                    if len(point) < 3:
+                        continue
+                    x_um = float(point[0]) + float(my_d.l_x) / 2.0
+                    y_um = float(point[1]) + float(my_d.l_y) / 2.0
+                    z_um = float(point[2]) - float(
+                        getattr(my_g4, "init_tz_device", 0.0)
+                    )
+                    writer.writerow({
+                        "object": f"Particle Track {track_id}",
+                        "carrier_index": int(track_id),
+                        "step": step,
+                        "x_um": x_um,
+                        "y_um": y_um,
+                        "z_um": z_um,
+                        "time_s": "",
+                    })
+        else:
+            # Toy-MIP and older interaction objects expose only the aggregate
+            # event path, so keep that fallback for compatibility.
+            paths = getattr(my_g4, "p_steps_current", ())
+            if 0 <= selected_batch < len(paths):
+                for step, point in enumerate(paths[selected_batch]):
+                    if len(point) < 3:
+                        continue
+                    writer.writerow({
+                        "object": "Particle Track",
+                        "carrier_index": -1,
+                        "step": step,
+                        "x_um": float(point[0]),
+                        "y_um": float(point[1]),
+                        "z_um": float(point[2]),
+                        "time_s": "",
+                    })
 
 def energy_deposition(my_g4v):
     """
@@ -73,6 +160,7 @@ def draw_scat_angle(evnets_angle,angle,model):
     c1.SaveAs("scat_angle"+model+".pdf")
 
 def draw_drift_path(my_d, my_g4, my_f, my_current, path):
+    _write_carrier_paths_csv(my_d, my_g4, my_current, path)
     ROOT.gStyle.SetOptStat(0)
     c1 = ROOT.TCanvas("c", "canvas1", 200, 10, 1500, 2000)
     c1.Divide(1,2)

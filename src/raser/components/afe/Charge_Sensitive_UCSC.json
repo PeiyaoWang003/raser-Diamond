@@ -6,7 +6,7 @@
     "trans_imp" : 5,
 
     "noise_avg" : 0,
-    "noise_rms" : 0,
+    "noise_rms" : 2,
 
-    "threshold" : 15
+    "threshold" : 0
 }

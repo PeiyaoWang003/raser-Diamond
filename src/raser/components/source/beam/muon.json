@@ -3,6 +3,7 @@
     "kind" : "beam",
     "par_type" : "mu-",
     "par_energy" : 1000.0,
+    "par_num" : 1,
     "par_in" : [0, 0, 1000],
     "par_out" : [0, 0, -1000],
     "par_randx" : 0,

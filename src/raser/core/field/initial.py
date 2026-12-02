@@ -143,14 +143,11 @@ def DriftDiffusionInitialSolution(device, region, paras, irradiation_model=None,
     # #devsim.set_node_values(device=device, region=region, name="Holes",     init_from="InitialHole")
 
 
-    # 仅用于数值稳定，不代表真实掺杂
-    carrier_floor = 1.0
-
-    devsim.set_parameter(
-        device=device,
-        region=region,
-        name="CarrierFloor",
-        value=carrier_floor,
+    # Numerical floor only; it is not a doping concentration.
+    # create_parameter loads it from the device definition and defaults to
+    # the legacy value 1 cm^-3.
+    carrier_floor = float(
+        devsim.get_parameter(device=device, region=region, name="CarrierFloor")
     )
 
     CreateNodeModel(
@@ -185,6 +182,11 @@ def DriftDiffusionInitialSolution(device, region, paras, irradiation_model=None,
 
 
 
+    if irradiation_model == "DiamondIntrinsic":
+        # Use the physical wide-gap equilibrium as the initial DD guess.
+        devsim.set_node_values(device=device, region=region, name="Electrons", init_from="IntrinsicElectrons")
+        devsim.set_node_values(device=device, region=region, name="Holes", init_from="IntrinsicHoles")
+
     ###
     ### Set up equations
     ###
@@ -197,6 +199,12 @@ def DriftDiffusionInitialSolution(device, region, paras, irradiation_model=None,
             contact_type = set_contact_type[i]
         else:
             contact_type = {"type" : "Ohmic"}
+
+        if irradiation_model == "DiamondIntrinsic":
+            contact_type = dict(contact_type)
+            contact_type.setdefault("carrier_floor", float(devsim.get_parameter(
+                device=device, region=region, name="CarrierFloor",
+            )))
 
         if str(circuit_contacts) in i:
             devsim.set_parameter(device=device, name=GetContactBiasName(i), value="0.0")

@@ -46,10 +46,14 @@ class VectorizedCarrierSystem:
         self.my_d = my_d
         self.keep_drift_paths = bool(keep_drift_paths)
 
-
         self.device_dict = {}
         self._trap_rng = None
         self.last_trapping_statistics = {}
+        # Diagnostic-only capture records.  These are populated while the
+        # existing trapping calculation runs and are never used as an input
+        # to the current calculation.
+        self.capture_records = []
+        self._capture_path_keys = set()
         self.trapping_statistics_total = {
             "initial_particle_count": 0,
             "capture_count": 0,
@@ -59,7 +63,6 @@ class VectorizedCarrierSystem:
             "final_trapped_count": 0,
             "final_dead_count": 0,
         }
-        
         
         # Material 对象
         self.material = self._create_material(material)
@@ -93,6 +96,113 @@ class VectorizedCarrierSystem:
         logger.info(f"向量化系统初始化: {len(all_charges)}个{carrier_type}")
         logger.info(f"探测器尺寸: {my_d.l_x:.1f} × {my_d.l_y:.1f} × {my_d.l_z:.1f} um")
 
+    def _get_spatial_trapping_factor(self, x, y, z):
+        device_dict = getattr(self, "device_dict", {})
+        trapping_cfg = device_dict.get("trapping_model", {})
+
+        if not isinstance(trapping_cfg, dict):
+            return 1.0
+
+        cfg = trapping_cfg.get("spatial_variation", {})
+        if not isinstance(cfg, dict) or not cfg.get("enabled", False):
+            return 1.0
+
+        carrier = str(getattr(self, "carrier_type", "")).lower()
+        is_electron = carrier.startswith("electron")
+
+        factor = 1.0
+
+        # -------------------------
+        # 1. 电极界面陷阱增强
+        # -------------------------
+        interface = cfg.get("interface", {})
+        if isinstance(interface, dict) and interface.get("enabled", False):
+            try:
+                depth_um = max(float(interface.get("depth_um", 5.0)), 0.0)
+                profile_um = max(
+                    float(interface.get("profile_um", depth_um / 2.0)),
+                    1.0e-9,
+                )
+                detector_thickness = float(getattr(self.my_d, "l_z", 0.0))
+
+                if isinstance(interface.get("factor", 1.0), dict):
+                    if is_electron:
+                        surface_factor = float(
+                            interface["factor"].get("electron", 1.0)
+                        )
+                    else:
+                        surface_factor = float(
+                            interface["factor"].get("hole", 1.0)
+                        )
+                else:
+                    surface_factor = float(interface.get("factor", 1.0))
+
+                surface_factor = max(surface_factor, 0.0)
+
+                z_clamped = min(
+                    max(float(z), 0.0),
+                    detector_thickness,
+                )
+
+                distance_to_contact = min(
+                    z_clamped,
+                    detector_thickness - z_clamped,
+                )
+
+                if distance_to_contact <= depth_um:
+                    interface_factor = 1.0 + (
+                        surface_factor - 1.0
+                    ) * math.exp(
+                        -distance_to_contact / profile_um
+                    )
+                    factor *= interface_factor
+
+            except (TypeError, ValueError, AttributeError):
+                pass
+
+        # -------------------------
+        # 2. 体缺陷空间随机性
+        # -------------------------
+        try:
+            cell_size_um = max(
+                float(cfg.get("cell_size_um", 25.0)),
+                1.0e-9,
+            )
+            lognormal_sigma = max(
+                float(cfg.get("lognormal_sigma", 0.0)),
+                0.0,
+            )
+            seed = int(cfg.get("seed", 0))
+
+            if lognormal_sigma > 0.0:
+                ix = math.floor(float(x) / cell_size_um)
+                iy = math.floor(float(y) / cell_size_um)
+                iz = math.floor(float(z) / cell_size_um)
+
+                # 同一个空间单元始终得到同一个随机值。
+                # 因此不同角度、不同事件可以使用同一份缺陷分布。
+                seed_sequence = np.random.SeedSequence(
+                    [
+                        seed & 0xFFFFFFFF,
+                        ix & 0xFFFFFFFF,
+                        iy & 0xFFFFFFFF,
+                        iz & 0xFFFFFFFF,
+                    ]
+                )
+                rng = np.random.default_rng(seed_sequence)
+                gaussian_value = float(rng.normal())
+
+                # 均值保持为1，避免整体改变平均俘获率
+                random_factor = math.exp(
+                    lognormal_sigma * gaussian_value
+                    - 0.5 * lognormal_sigma * lognormal_sigma
+                )
+                factor *= random_factor
+
+        except (TypeError, ValueError, OverflowError):
+            pass
+
+        return max(float(factor), 0.0)
     @staticmethod
     def _scalar_float(value, name):
         array_value = np.asarray(value)
@@ -113,14 +223,21 @@ class VectorizedCarrierSystem:
                 params["collection_weighting_epsilon"] = (
                     self._resolve_collection_weighting_epsilon(my_d)
                 )
-                params["enable_trapping"] = bool(my_d.device_dict.get("enable_trapping",False,))
-
-                if self.carrier_type == "electron":
-                    lifetime_key = "electron_lifetime"
-                else:
-                    lifetime_key = "hole_lifetime"
-
-                params["carrier_lifetime"] = float(my_d.device_dict.get(lifetime_key,float("inf"),))
+                params["enable_trapping"] = bool(
+                    my_d.device_dict.get("enable_trapping", False)
+                )
+                params["enable_lifetime_decay"] = bool(
+                    my_d.device_dict.get("enable_lifetime_decay", False)
+                )
+                lifetime_key = (
+                    "electron_lifetime"
+                    if self.carrier_type == "electron"
+                    else "hole_lifetime"
+                )
+                params["carrier_lifetime"] = float(
+                    my_d.device_dict.get(lifetime_key, float("inf"))
+                )
+                
                 logger.info("探测器参数提取成功")
                 
         except Exception as e:
@@ -320,6 +437,22 @@ class VectorizedCarrierSystem:
             raise RuntimeError("Weighting potential is required for contact collection")
         return potential >= 1.0 - self._params["collection_weighting_epsilon"]
     
+    def _drifts_toward_contact(self, my_f, my_d, x, y, x_reduced, y_reduced, z, delta_x, delta_y, delta_z):
+        # 漂移一步就离开器件：在读出电极附近只可能是正在穿过该电极表面
+        if not (
+            0.0 <= x + delta_x <= my_d.l_x
+            and 0.0 <= y + delta_y <= my_d.l_y
+            and 0.0 <= z + delta_z <= my_d.l_z
+        ):
+            return True
+        before = my_f.get_w_p_cached(x_reduced, y_reduced, z, 0)
+        after = my_f.get_w_p_cached(
+            x_reduced + delta_x, y_reduced + delta_y, z + delta_z, 0
+        )
+        if before is None or after is None:
+            raise RuntimeError("Weighting potential is required for contact collection")
+        return after > before
+    
     def _calculate_electrode_numbers(self, x, y, my_d):
         """计算电极编号"""
         try:
@@ -508,8 +641,11 @@ class VectorizedCarrierSystem:
                 self.active[idx] = False
                 n_terminated += 1
                 continue
+            # 只收集朝读出电极漂移的载流子；背离电极的载流子（如在电极附近产生的空穴）继续漂移
             if self._should_terminate_at_contact(
                 my_f, new_x_reduced, new_y_reduced, new_z
+            ) and self._drifts_toward_contact(
+                my_f, my_d, x, y, x_reduced, y_reduced, z, delta_x, delta_y, delta_z
             ):
                 self.active[idx] = False
                 self.end_conditions[idx] = 5
@@ -547,24 +683,7 @@ class VectorizedCarrierSystem:
             e_field = my_f.get_e_field_cached(fx, fy, z)
             if e_field is None or len(e_field) != 3:
                 raise ValueError("无效的电场值")
-            e_field_array = np.asarray(e_field, dtype=np.float64)
-
-            if not np.all(np.isfinite(e_field_array)):
-                logger.warning(
-                    "载流子 %d 电场包含 NaN/Inf，终止该载流子: "
-                    "(x=%.3f, y=%.3f, z=%.3f), E=%s",
-                    idx,
-                    x,
-                    y,
-                    z,
-                    e_field,
-                )
-                self.active[idx] = False
-                self.end_conditions[idx] = 2
-                return None
-
-            return tuple(e_field_array)                
-            #return e_field
+            return e_field
         except Exception as e:
             logger.warning(f"载流子 {idx} 电场获取失败: {e}")
             self.active[idx] = False
@@ -685,8 +804,27 @@ class VectorizedCarrierSystem:
                 carrier.signal = [[]]
         except Exception as e:
             carrier.signal = [[]]
-    def get_signal_batch(self, my_d, my_f, delta_t=1e-12):
+
+    def get_signal_batch(self, my_d, my_f, delta_t=None):
         """批量计算载流子信号 - 重新设计版本"""
+
+        # Drift path timestamps are integer step counts.  If a caller does
+        # not pass the step explicitly, inherit the detector's configured
+        # vector step instead of silently falling back to the historical 1 ps
+        # value.  A mismatched step changes the integrated trapping hazard and
+        # can make mode/scale changes appear ineffective.
+        if delta_t is None:
+            delta_t = getattr(my_d, "vector_delta_t", 1e-12)
+        try:
+            delta_t = float(delta_t)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"Invalid signal time step delta_t={delta_t!r}"
+            )
+        if not math.isfinite(delta_t) or delta_t <= 0.0:
+            raise ValueError(
+                f"Signal time step must be finite and positive, got {delta_t!r}"
+            )
 
         # 保存设备配置，供俘获模型读取
         self.device_dict = getattr(
@@ -712,6 +850,10 @@ class VectorizedCarrierSystem:
         if not isinstance(trapping_cfg, dict):
             trapping_cfg = {}
 
+        trap_enabled, lifetime_enabled = (
+            self._get_trapping_feature_flags()
+        )
+
         # 每次信号计算重新累计统计结果
         self.trapping_statistics_total = {
             "initial_particle_count": 0,
@@ -724,15 +866,24 @@ class VectorizedCarrierSystem:
         }
 
         logger.info(
-            "[TrapConfig] enabled=%s, mode=%s, "
-            "electron_lifetime=%s, hole_lifetime=%s, "
-            "electron_release_time=%s, hole_release_time=%s",
-            trapping_cfg.get("enabled", False),
+            "[TrapConfig] trap_enabled=%s, mode=%s, "
+            "lifetime_decay_enabled=%s, electron_lifetime=%s, hole_lifetime=%s, "
+            "electron_release_time=%s, hole_release_time=%s, delta_t=%s, "
+            "electron_scale=%s, hole_scale=%s",
+            trap_enabled,
             trapping_cfg.get("mode", "deterministic"),
+            lifetime_enabled,
             self.device_dict.get("electron_lifetime"),
             self.device_dict.get("hole_lifetime"),
             trapping_cfg.get("electron_release_time"),
             trapping_cfg.get("hole_release_time"),
+            delta_t,
+            self._get_trapping_rate_scale()
+            if str(self.carrier_type).lower().startswith("electron")
+            else None,
+            self._get_trapping_rate_scale()
+            if not str(self.carrier_type).lower().startswith("electron")
+            else None,
         )
 
 
@@ -741,18 +892,15 @@ class VectorizedCarrierSystem:
         start_time = time.time()
         e0 = 1.60217733e-19
 
-        # Field 中是否启用 Diamond3Level 等显式辐照缺陷
-        field_traps_enabled = (
+        # The field solver may contain a defect model for IV/DC even when
+        # signal-transport losses are disabled.  Do not infer CCE behavior
+        # from the presence of ``irradiation_model``.
+        field_model_present = (
             getattr(my_d, "irradiation_model", None) is not None
         )
-
-        # CCE 中是否启用有限载流子寿命
-        lifetime_decay_enabled = bool(
-            my_d.device_dict.get("enable_trapping", False)
+        field_traps_enabled, lifetime_decay_enabled = (
+            self._get_trapping_feature_flags()
         )
-
-        # 只要显式陷阱或有限寿命任一启用，
-        # 就需要计算输运过程中的有效电荷
         has_irradiation = (
             field_traps_enabled or lifetime_decay_enabled
         )
@@ -762,7 +910,8 @@ class VectorizedCarrierSystem:
         logger.info("总载流子数: %s", len(self.positions))
         logger.info("活跃载流子数: %s", np.sum(self.active))
         logger.info("读取电极配置: %s", self.read_out_contact)
-        logger.info("Field辐照缺陷模型: %s", field_traps_enabled)
+        logger.info("Field缺陷模型存在: %s", field_model_present)
+        logger.info("CCE缺陷俘获: %s", field_traps_enabled)
         logger.info("CCE有限寿命衰减: %s", lifetime_decay_enabled)
         logger.info("是否计算载流子电荷衰减: %s", has_irradiation)
     # def get_signal_batch(self, my_d, my_f, delta_t=1e-12):
@@ -832,6 +981,7 @@ class VectorizedCarrierSystem:
                 self.carrier_type,
                 stats,
             )
+
 
     def _count_signal_points(self, values):
         if isinstance(values, (list, tuple)):
@@ -941,7 +1091,8 @@ class VectorizedCarrierSystem:
                         # 处理陷阱效应
                         if has_irradiation:
                             charges = self._calculate_trapped_charges(
-                                charge, x_coords, y_coords, z_coords, d_times, delta_t, my_f
+                                charge, x_coords, y_coords, z_coords, d_times,
+                                delta_t, my_f, carrier_index=carrier_idx,
                             )
                         else:
                             charges = [charge] * n_points
@@ -1043,7 +1194,8 @@ class VectorizedCarrierSystem:
                     # 处理陷阱效应
                     if has_irradiation:
                         charges = self._calculate_trapped_charges(
-                            charge, x_coords, y_coords, z_coords, d_times, delta_t, my_f
+                            charge, x_coords, y_coords, z_coords, d_times,
+                            delta_t, my_f, carrier_index=carrier_idx,
                         )
                     else:
                         charges = [charge] * n_points
@@ -1105,171 +1257,59 @@ class VectorizedCarrierSystem:
             if i < 3 and len(potentials) < 10:
                 logger.debug(f"权重电势[{i}]: ({x_coords[i]:.1f}, {y_coords[i]:.1f}, {z_coords[i]:.1f}) -> {potential:.6f}")
         return potentials
-    def _calculate_trapped_charges_stochastic(
-        self,
-        initial_charge,
-        x_coords,
-        y_coords,
-        z_coords,
-        d_times,
-        delta_t,
-        my_f,
-    ):
+
+    def _get_trapping_feature_flags(self):
+        """Return the independent CCE transport switches.
+
+        ``enable_trapping`` is the master switch for capture/release driven
+        by the field trap-rate map.  ``enable_lifetime_decay`` is the master
+        switch for the phenomenological finite-lifetime loss.  If the nested
+        switches are present they can only disable the corresponding master
+        switch; this makes setting either switch to ``false`` unambiguous.
+        The irradiation model name itself never enables CCE loss.
         """
-        逐载流子随机俘获、释放和寿命湮灭模型。
+        device_dict = getattr(self, "device_dict", {})
+        if not isinstance(device_dict, dict):
+            device_dict = {}
 
-        返回值：
-            每个轨迹点上的可移动电荷。
-            被捕获或湮灭期间返回 0。
-        """
-
-        n_points = len(x_coords)
-
-        device_dict = getattr(my_f, "device_dict", {})
         trapping_cfg = device_dict.get("trapping_model", {})
+        if not isinstance(trapping_cfg, dict):
+            trapping_cfg = {}
 
-        if not trapping_cfg.get("enabled", False):
-            return [initial_charge for _ in range(n_points)]
+        params = getattr(self, "_params", {})
+        if not isinstance(params, dict):
+            params = {}
 
-        carrier_type = str(self.carrier_type).lower()
-
-        if carrier_type.startswith("electron"):
-            release_key = "electron_release_time"
-            lifetime_key = "electron_lifetime"
-            carrier_is_electron = True
-        else:
-            release_key = "hole_release_time"
-            lifetime_key = "hole_lifetime"
-            carrier_is_electron = False
-
-        release_time = trapping_cfg.get(
-            release_key,
-            float("inf"),
+        top_trapping = device_dict.get(
+            "enable_trapping",
+            params.get("enable_trapping", None),
         )
-
-        lifetime = device_dict.get(
-            lifetime_key,
-            float("inf"),
-        )
-
-        if not math.isfinite(float(lifetime)) or float(lifetime) <= 0.0:
-            lifetime_rate = 0.0
-        else:
-            lifetime_rate = 1.0 / float(lifetime)
-
-        if (
-            not math.isfinite(float(release_time))
-            or float(release_time) <= 0.0
-        ):
-            release_rate = 0.0
-        else:
-            release_rate = 1.0 / float(release_time)
-
-        seed = int(
-            trapping_cfg.get(
-                "random_seed",
-                0,
+        nested_trapping = trapping_cfg.get("enabled", None)
+        if top_trapping is None:
+            trap_enabled = bool(
+                nested_trapping if nested_trapping is not None else False
             )
+        elif nested_trapping is None:
+            trap_enabled = bool(top_trapping)
+        else:
+            trap_enabled = bool(top_trapping) and bool(nested_trapping)
+
+        top_lifetime = device_dict.get(
+            "enable_lifetime_decay",
+            params.get("enable_lifetime_decay", None),
         )
+        nested_lifetime = trapping_cfg.get("lifetime_enabled", None)
+        if top_lifetime is None:
+            lifetime_enabled = bool(
+                nested_lifetime if nested_lifetime is not None else False
+            )
+        elif nested_lifetime is None:
+            lifetime_enabled = bool(top_lifetime)
+        else:
+            lifetime_enabled = bool(top_lifetime) and bool(nested_lifetime)
 
-        # 电子、空穴使用不同的随机序列
-        seed += 0 if carrier_is_electron else 1
+        return trap_enabled, lifetime_enabled
 
-        rng = np.random.default_rng(seed)
-
-        state_mobile = 0
-        state_trapped = 1
-        state_dead = 2
-
-        state = state_mobile
-        mobile_charge = float(initial_charge)
-        trapped_charge = 0.0
-
-        output_charge = []
-
-        capture_count = 0
-        release_count = 0
-        lifetime_loss_count = 0
-
-        for i in range(n_points):
-            try:
-                if carrier_is_electron:
-                    trapping_rate = my_f.get_trap_e_cached(
-                        float(x_coords[i]),
-                        float(y_coords[i]),
-                        float(z_coords[i]),
-                    )
-                else:
-                    trapping_rate = my_f.get_trap_h_cached(
-                        float(x_coords[i]),
-                        float(y_coords[i]),
-                        float(z_coords[i]),
-                    )
-            except Exception:
-                trapping_rate = 0.0
-
-            if not math.isfinite(float(trapping_rate)):
-                trapping_rate = 0.0
-
-            trapping_rate = max(float(trapping_rate), 0.0)
-
-            try:
-                step_time = max(
-                    float(d_times[i]),
-                    0.0,
-                ) * float(delta_t)
-            except Exception:
-                step_time = 0.0
-
-            if state == state_mobile:
-                total_rate = trapping_rate + lifetime_rate
-
-                if total_rate > 0.0 and step_time > 0.0:
-                    event_probability = -math.expm1(
-                        -total_rate * step_time
-                    )
-
-                    if rng.random() < event_probability:
-                        # 决定是陷阱捕获，还是寿命湮灭
-                        if (
-                            trapping_rate > 0.0
-                            and rng.random()
-                            < trapping_rate / total_rate
-                        ):
-                            state = state_trapped
-                            trapped_charge = mobile_charge
-                            mobile_charge = 0.0
-                            capture_count += 1
-                        else:
-                            state = state_dead
-                            mobile_charge = 0.0
-                            lifetime_loss_count += 1
-
-            elif state == state_trapped:
-                if release_rate > 0.0 and step_time > 0.0:
-                    release_probability = -math.expm1(
-                        -release_rate * step_time
-                    )
-
-                    if rng.random() < release_probability:
-                        state = state_mobile
-                        mobile_charge = trapped_charge
-                        trapped_charge = 0.0
-                        release_count += 1
-
-            if state == state_mobile:
-                output_charge.append(mobile_charge)
-            else:
-                output_charge.append(0.0)
-
-        self.last_trapping_statistics = {
-            "capture_count": capture_count,
-            "release_count": release_count,
-            "lifetime_loss_count": lifetime_loss_count,
-            "final_state": int(state),
-        }
-
-        return output_charge    
     # 10.10日 添加新的缺陷捕获前的代码    
 
     def _get_carrier_lifetime(self):
@@ -1290,6 +1330,17 @@ class VectorizedCarrierSystem:
             lifetime_key = "electron_lifetime"
         else:
             lifetime_key = "hole_lifetime"
+
+        # A configured lifetime is inert unless the lifetime switch is on.
+        # This guard is intentionally inside the reader as well as the
+        # callers, so no future call site can accidentally re-enable decay.
+        _, lifetime_enabled = self._get_trapping_feature_flags()
+        if not lifetime_enabled:
+            logger.info(
+                "[LifetimeDebug] carrier=%s, lifetime decay disabled",
+                self.carrier_type,
+            )
+            return float("inf")
 
         # 首先从 MIM-Diamond.json 读取
         lifetime = self.device_dict.get(
@@ -1467,8 +1518,18 @@ class VectorizedCarrierSystem:
             return 0.0
 
         scale = self._get_trapping_rate_scale()
+        spatial_factor = self._get_spatial_trapping_factor(
+                    x,
+                    y,
+                    z,
+                )
 
-        effective_rate = raw_rate * scale
+        effective_rate = (
+                    raw_rate
+                    * scale
+                    * spatial_factor
+                )
+        #effective_rate = raw_rate * scale
 
         if (
             not math.isfinite(effective_rate)
@@ -1483,14 +1544,30 @@ class VectorizedCarrierSystem:
         ):
             logger.info(
                 "[TrapScale] carrier=%s, "
+                "pos=(%.3f, %.3f, %.3f) um, "
                 "raw_rate=%.6e s^-1, "
-                "scale=%.6e, "
+                "global_scale=%.6e, "
+                "spatial_factor=%.6e, "
                 "effective_rate=%.6e s^-1",
                 self.carrier_type,
+                float(x),
+                float(y),
+                float(z),
                 raw_rate,
                 scale,
+                spatial_factor,
                 effective_rate,
             )
+            # logger.info(
+            #     "[TrapScale] carrier=%s, "
+            #     "raw_rate=%.6e s^-1, "
+            #     "scale=%.6e, "
+            #     "effective_rate=%.6e s^-1",
+            #     self.carrier_type,
+            #     raw_rate,
+            #     scale,
+            #     effective_rate,
+            # )
 
             self._trap_scale_logged = True
 
@@ -1555,6 +1632,7 @@ class VectorizedCarrierSystem:
         d_times,
         delta_t,
         my_f,
+        carrier_index=None,
         ):
         """
         俘获模型统一入口。
@@ -1575,11 +1653,8 @@ class VectorizedCarrierSystem:
         if not isinstance(trapping_cfg, dict):
             trapping_cfg = {}
 
-        enabled = bool(
-            trapping_cfg.get(
-                "enabled",
-                False,
-            )
+        trap_enabled, lifetime_enabled = (
+            self._get_trapping_feature_flags()
         )
 
         mode = str(
@@ -1589,7 +1664,49 @@ class VectorizedCarrierSystem:
             )
         ).strip().lower()
 
-        if enabled and mode == "stochastic":
+        # A path can be evaluated once per readout electrode.  Keep one
+        # diagnostic record for each carrier path while leaving all signal
+        # values untouched.
+        record_capture = True
+        if carrier_index is not None and x_coords:
+            try:
+                path_key = (
+                    int(carrier_index), len(x_coords),
+                    round(float(x_coords[0]), 9),
+                    round(float(y_coords[0]), 9),
+                    round(float(z_coords[0]), 9),
+                    round(float(x_coords[-1]), 9),
+                    round(float(y_coords[-1]), 9),
+                    round(float(z_coords[-1]), 9),
+                )
+                record_capture = path_key not in self._capture_path_keys
+                self._capture_path_keys.add(path_key)
+            except (TypeError, ValueError):
+                record_capture = True
+
+        if not trap_enabled and not lifetime_enabled:
+            n_points = min(
+                len(x_coords),
+                len(y_coords),
+                len(z_coords),
+                len(d_times),
+            )
+            self.last_trapping_statistics = {
+                "mode": "disabled",
+                "capture_count": 0,
+                "release_count": 0,
+                "lifetime_loss_count": 0,
+                "path_time_s": sum(
+                    max(float(value), 0.0) * float(delta_t)
+                    for value in d_times[:n_points]
+                ),
+                "trap_hazard": 0.0,
+                "lifetime_hazard": 0.0,
+                "final_decay_factor": 1.0,
+            }
+            return [float(initial_charge)] * n_points
+
+        if mode == "stochastic":
             return (
                 self._calculate_trapped_charges_stochastic(
                     initial_charge,
@@ -1599,6 +1716,8 @@ class VectorizedCarrierSystem:
                     d_times,
                     delta_t,
                     my_f,
+                    record_capture=record_capture,
+                    carrier_index=carrier_index,
                 )
             )
 
@@ -1611,6 +1730,8 @@ class VectorizedCarrierSystem:
                 d_times,
                 delta_t,
                 my_f,
+            record_capture=record_capture,
+            carrier_index=carrier_index,
             )
         )
 
@@ -1624,6 +1745,8 @@ class VectorizedCarrierSystem:
         d_times,
         delta_t,
         my_f,
+        record_capture=False,
+        carrier_index=None,
         ):
         """
         原来的确定性平均衰减模型：
@@ -1640,7 +1763,14 @@ class VectorizedCarrierSystem:
         if n_points <= 0:
             return []
 
-        lifetime = self._get_carrier_lifetime()
+        trap_enabled, lifetime_enabled = (
+            self._get_trapping_feature_flags()
+        )
+        lifetime = (
+            self._get_carrier_lifetime()
+            if lifetime_enabled
+            else float("inf")
+        )
 
         if (
             math.isfinite(lifetime)
@@ -1665,6 +1795,8 @@ class VectorizedCarrierSystem:
                     y_coords[i],
                     z_coords[i],
                 )
+                if trap_enabled
+                else 0.0
             )
 
             try:
@@ -1704,6 +1836,24 @@ class VectorizedCarrierSystem:
                 * decay_factor
             )
 
+        if record_capture:
+            previous_mobile = abs(float(initial_charge))
+            for index, charge_value in enumerate(output_charges):
+                current_mobile = abs(float(charge_value))
+                captured_weight = max(previous_mobile - current_mobile, 0.0)
+                if captured_weight > 0.0 and index < len(x_coords):
+                    self.capture_records.append({
+                        "carrier_type": self.carrier_type,
+                        "carrier_index": int(carrier_index) if carrier_index is not None else -1,
+                        "step": int(index),
+                        "x_um": float(x_coords[index]),
+                        "y_um": float(y_coords[index]),
+                        "z_um": float(z_coords[index]),
+                        "weight": float(captured_weight),
+                        "mode": "deterministic",
+                    })
+                previous_mobile = current_mobile
+
         self.last_trapping_statistics = {
             "mode": "deterministic",
             "path_time_s": total_path_time,
@@ -1740,6 +1890,8 @@ class VectorizedCarrierSystem:
         d_times,
         delta_t,
         my_f,
+        record_capture=False,
+        carrier_index=None,
         ):
         """
         宏观载流子包内部的随机模型。
@@ -1774,6 +1926,10 @@ class VectorizedCarrierSystem:
         if not isinstance(trapping_cfg, dict):
             trapping_cfg = {}
 
+        trap_enabled, lifetime_enabled = (
+            self._get_trapping_feature_flags()
+        )
+
         carrier_type = str(
             getattr(self, "carrier_type", "")
         ).strip().lower()
@@ -1789,7 +1945,11 @@ class VectorizedCarrierSystem:
             release_key = "hole_release_time"
             carrier_seed_offset = 1
 
-        lifetime = self._get_carrier_lifetime()
+        lifetime = (
+            self._get_carrier_lifetime()
+            if lifetime_enabled
+            else float("inf")
+        )
 
         if (
             math.isfinite(lifetime)
@@ -1818,7 +1978,8 @@ class VectorizedCarrierSystem:
             release_rate = 0.0
 
         stochastic_lifetime = bool(
-            trapping_cfg.get(
+            lifetime_enabled
+            and trapping_cfg.get(
                 "stochastic_lifetime",
                 True,
             )
@@ -1838,6 +1999,8 @@ class VectorizedCarrierSystem:
             max_release_cycles = 8
 
         release_enabled = (
+            trap_enabled
+            and
             max_release_cycles > 0
             and release_rate > 0.0
         )
@@ -1942,6 +2105,8 @@ class VectorizedCarrierSystem:
                     y_coords[i],
                     z_coords[i],
                 )
+                if trap_enabled
+                else 0.0
             )
 
             try:
@@ -2057,6 +2222,18 @@ class VectorizedCarrierSystem:
                 capture_count += (
                     new_capture_count
                 )
+
+                if record_capture and new_capture_count > 0:
+                    self.capture_records.append({
+                        "carrier_type": self.carrier_type,
+                        "carrier_index": int(carrier_index) if carrier_index is not None else -1,
+                        "step": int(i),
+                        "x_um": float(x_coords[i]),
+                        "y_um": float(y_coords[i]),
+                        "z_um": float(z_coords[i]),
+                        "weight": float(new_capture_count),
+                        "mode": "stochastic",
+                    })
 
                 lifetime_loss_count += (
                     new_lifetime_loss_count
@@ -2210,32 +2387,7 @@ class VectorizedCarrierSystem:
 
 
 
-    #最初版本
-    # def _calculate_trapped_charges(self, initial_charge, x_coords, y_coords, z_coords, d_times, delta_t, my_f):
-    #     """计算考虑陷阱效应的电荷 - 使用列表推导式版本"""
-    #     n_points = len(x_coords)
-        
-    #     # 批量获取陷阱率
-    #     trapping_rates = []
-    #     for i in range(n_points):
-    #         try:
-    #             if initial_charge >= 0:  # 空穴
-    #                 trapping_rate = my_f.get_trap_h_cached(x_coords[i], y_coords[i], z_coords[i])
-    #             else:  # 电子
-    #                 trapping_rate = my_f.get_trap_e_cached(x_coords[i], y_coords[i], z_coords[i])
-    #             trapping_rates.append(trapping_rate)
-    #         except Exception as e:
-    #             trapping_rates.append(0.0)
-        
-    #     # 计算累积衰减因子
-    #     decay_factors = []
-    #     cumulative_factor = 0.0
-    #     for i in range(n_points):
-    #         cumulative_factor += trapping_rates[i] * d_times[i] * delta_t
-    #         decay_factors.append(math.exp(-cumulative_factor))
-        
-    #     return [initial_charge * factor for factor in decay_factors]
-    
+
     def verify_signal_transfer(self, original_carriers):
         """验证信号是否正确传递到原始载流子"""
         logger.info("=== 信号传递验证 ===")

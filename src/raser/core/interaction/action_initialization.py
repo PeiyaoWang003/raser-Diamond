@@ -17,7 +17,8 @@ from .primary_generator_action import GeneralPrimaryGeneratorAction
 
 class GeneralActionInitialization(g4b.G4VUserActionInitialization):
     def __init__(self, par_in, par_out, par_randx, par_randy, par_type, par_energy,
-                 eventIDs, edep_devices, p_steps, energy_steps, events_angles, geant4_model,):
+                 eventIDs, edep_devices, p_steps, energy_steps, events_angles, geant4_model,
+                 par_num=1, track_edep=None, track_steps=None):
         super().__init__()
         self.par_in = par_in
         self.par_out = par_out
@@ -25,12 +26,15 @@ class GeneralActionInitialization(g4b.G4VUserActionInitialization):
         self.par_energy = par_energy
         self.par_randx = par_randx
         self.par_randy = par_randy
+        self.par_num = par_num
 
         self.eventIDs = eventIDs
         self.edep_devices = edep_devices
         self.p_steps = p_steps
         self.energy_steps = energy_steps
         self.events_angles = events_angles
+        self.track_edep = track_edep
+        self.track_steps = track_steps
 
         self.geant4_model=geant4_model
         self.actions = []
@@ -42,15 +46,27 @@ class GeneralActionInitialization(g4b.G4VUserActionInitialization):
                                                     self.par_randy,
                                                     self.par_type,
                                                     self.par_energy,
-                                                    self.geant4_model,)
+            self.geant4_model,
+            self.par_num,
+        )
         self.actions.append(primary_action)
         self.SetUserAction(primary_action)
         # global myRA_action
         myRA_action = GeneralRunAction()
         self.actions.append(myRA_action)
         self.SetUserAction(myRA_action)
-        myEA = GeneralEventAction(myRA_action, self.par_in, self.par_out, 
-                                  self.eventIDs, self.edep_devices, self.p_steps, self.energy_steps, self.events_angles,)
+        myEA = GeneralEventAction(
+            myRA_action,
+            self.par_in,
+            self.par_out,
+            self.eventIDs,
+            self.edep_devices,
+            self.p_steps,
+            self.energy_steps,
+            self.events_angles,
+            self.track_edep,
+            self.track_steps,
+        )
         self.actions.append(myEA)
         self.SetUserAction(myEA)
         stepping_action = GeneralSteppingAction(myEA)

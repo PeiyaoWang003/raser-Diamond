@@ -153,6 +153,12 @@ class GeneralG4Interaction:
             self.energy_steps,
             self.events_angles,
         ) = [], [], [], [], []
+        self.track_edep = []
+        self.track_steps = []
+        par_num = int(g4_dic.get("par_num", 1))
+        if par_num < 1:
+            raise ValueError("par_num must be a positive integer")
+        self.par_num = par_num
 
         # define action
         self.action_initialization = MyActionInitialization(
@@ -168,6 +174,9 @@ class GeneralG4Interaction:
             self.energy_steps,
             self.events_angles,
             self.geant4_model,
+            par_num,
+            self.track_edep,
+            self.track_steps,
         )
         self.g4RunManager.SetUserInitialization(self.action_initialization)
 

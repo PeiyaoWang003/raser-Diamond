@@ -27,7 +27,7 @@ DEFAULT_SOLVER_SETTINGS: dict[str, Any] = {
         "increase_factor": 1.2,
         "decrease_factor": 0.5,
     },
-    "saved_voltage_interval": 1,
+    "saved_voltage_interval": 10,
     "ac": {
         "real": 1.0,
         "imaginary": 0.0,

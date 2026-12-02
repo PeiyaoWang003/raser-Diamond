@@ -197,6 +197,18 @@ def prepare_run_record(kwargs, detector):
         "jobs": kwargs.get("scan"),
         "amplifier": getattr(detector, "amplifier", None),
         "daq": getattr(detector, "daq", None),
+        "angle_deg": (
+            float(kwargs["angle_deg"])
+            if kwargs.get("angle_deg") is not None
+            else None
+        ),
+        "irradiation_model": detector.device_dict.get("irradiation", {}).get(
+            "irradiation_model"
+        ),
+        "enable_trapping": detector.device_dict.get("enable_trapping"),
+        "enable_lifetime_decay": detector.device_dict.get(
+            "enable_lifetime_decay"
+        ),
     }
     root, record = write_run_record(record, workflow=workflow, run_id=run_id)
     batch = root / "batch"

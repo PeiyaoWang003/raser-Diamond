@@ -84,6 +84,9 @@ class TelescopeG4Interaction(GeneralG4Interaction):
                 energy_steps,
                 events_angles,
                 geant4_model,
+                par_num=1,
+                track_edep=None,
+                track_steps=None,
             ):
                 super().__init__(
                     par_in,
@@ -100,6 +103,9 @@ class TelescopeG4Interaction(GeneralG4Interaction):
                     devicenames,
                     localpositions,
                     geant4_model,
+                    par_num,
+                    track_edep,
+                    track_steps,
                 )
 
         super().__init__(
@@ -307,6 +313,9 @@ class TelescopeEventAction(GeneralEventAction):
         events_angles,
         devicenames,
         localpositions,
+        par_num=1,
+        track_edep=None,
+        track_steps=None,
     ):
         super().__init__(
             runAction,
@@ -317,10 +326,15 @@ class TelescopeEventAction(GeneralEventAction):
             p_steps,
             energy_steps,
             events_angles,
+            track_edep,
+            track_steps,
         )
         # use in pixel_detector
         self.devicenames = devicenames
         self.localpositions = localpositions
+        self.par_num = par_num
+        self.track_edep = track_edep
+        self.track_steps = track_steps
 
     def BeginOfEventAction(self, event):
         super().BeginOfEventAction(event)
@@ -345,11 +359,14 @@ class TelescopeEventAction(GeneralEventAction):
         transform = touchable.GetHistory().GetTopTransform()
         localpos = transform.TransformPoint(point_in)
 
-        self.edep_device += edep
-        self.p_step.append(
-            [point_in.getX() * 1000, point_in.getY() * 1000, point_in.getZ() * 1000]
+        track = step.GetTrack()
+        super().RecordDevice(
+            edep,
+            point_in,
+            point_out,
+            track_id=track.GetTrackID(),
+            parent_id=track.GetParentID(),
         )
-        self.energy_step.append(edep)
         # save only in RecordPixel
         self.volume_name.append(volume.GetName())
         self.localposition.append(
@@ -401,6 +418,9 @@ class TelescopeActionInitialization(g4b.G4VUserActionInitialization):
         devicenames,
         localpositions,
         geant4_model,
+        par_num=1,
+        track_edep=None,
+        track_steps=None,
     ):
         g4b.G4VUserActionInitialization.__init__(self)
         self.par_in = par_in
@@ -418,6 +438,9 @@ class TelescopeActionInitialization(g4b.G4VUserActionInitialization):
         self.events_angles = events_angles
         self.devicenames = devicenames
         self.localpositions = localpositions
+        self.par_num = par_num
+        self.track_edep = track_edep
+        self.track_steps = track_steps
 
     def Build(self):
         self.SetUserAction(
@@ -429,6 +452,7 @@ class TelescopeActionInitialization(g4b.G4VUserActionInitialization):
                 self.par_type,
                 self.par_energy,
                 self.geant4_model,
+                self.par_num,
             )
         )
         # global myRA_action
@@ -445,6 +469,9 @@ class TelescopeActionInitialization(g4b.G4VUserActionInitialization):
             self.events_angles,
             self.devicenames,
             self.localpositions,
+            self.par_num,
+            self.track_edep,
+            self.track_steps,
         )
         self.SetUserAction(myEA)
         self.SetUserAction(TelescopeSteppingAction(myEA))

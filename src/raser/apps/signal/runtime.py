@@ -14,7 +14,7 @@ DEVICE_G4_CONFIG = {
     "total_events": 1,
     "object": {},
     "world": "G4_Galactic",
-    "maxstep": 2,
+    "maxstep": 1,
     "g4_vis": False,
 }
 
@@ -32,6 +32,56 @@ def _component(
         return None
     raise ValueError(f"{plan.workflow} requires one {kind} component")
 
+def _add_device_geant4_electrodes(g4_config, detector):
+    device_dict = getattr(detector, "device_dict", {})
+    geant4_cfg = device_dict.get("geant4", {})
+
+    if not isinstance(geant4_cfg, dict):
+        return
+
+    electrode_cfg = geant4_cfg.get("electrodes", {})
+    if not isinstance(electrode_cfg, dict):
+        return
+
+    if not electrode_cfg.get("enabled", False):
+        return
+
+    thickness = float(electrode_cfg.get("thickness_um", 0.2))
+    material = str(electrode_cfg.get("material", "G4_Au"))
+    side_x = float(electrode_cfg.get("side_x", detector.l_x))
+    side_y = float(electrode_cfg.get("side_y", detector.l_y))
+    l_z = float(detector.l_z)
+
+    objects = g4_config.setdefault("object", {})
+    elemental = objects.setdefault("elemental", {})
+
+    colour = [1.0, 0.84, 0.0]
+
+    if electrode_cfg.get("top", True):
+        elemental["Top_electrode"] = {
+            "name": "Top_electrode",
+            "material": material,
+            "side_x": side_x,
+            "side_y": side_y,
+            "side_z": thickness,
+            "colour": colour,
+            "position_x": 0.0,
+            "position_y": 0.0,
+            "position_z": l_z + thickness / 2.0,
+        }
+
+    if electrode_cfg.get("bottom", True):
+        elemental["Bottom_electrode"] = {
+            "name": "Bottom_electrode",
+            "material": material,
+            "side_x": side_x,
+            "side_y": side_y,
+            "side_z": thickness,
+            "colour": colour,
+            "position_x": 0.0,
+            "position_y": 0.0,
+            "position_z": -thickness / 2.0,
+        }
 
 def apply_signal_plan(detector, kwargs):
     plan = kwargs.get("_workflow_plan")
@@ -49,6 +99,7 @@ def apply_signal_plan(detector, kwargs):
         dict(g4setup.values) if g4setup is not None else DEVICE_G4_CONFIG
     )
     g4_config.update(source.values)
+    _add_device_geant4_electrodes(g4_config, detector)
     if "kind" in source.values:
         g4_config["source_kind"] = source.values["kind"]
     for metadata_key in ("name", "kind", "description"):

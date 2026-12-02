@@ -1,0 +1,57 @@
+{
+  "device": "Diamond-Pixel",
+  "nodes": 10192,
+  "tetrahedra": 52488,
+  "grid_shape": [
+    28,
+    28,
+    13
+  ],
+  "detector_dimensions_um": [
+    4500,
+    4500,
+    500.0
+  ],
+  "gmsh_coordinates": "(detector z, detector x, detector y) in cm",
+  "volume_um3": 10125000000.0,
+  "minimum_tet_volume_um3": 10416.666666666666,
+  "surface_area_um2": {
+    "backplane": 20250000.0,
+    "insulator": 11610000.0,
+    "pixel_0_0": 1960000.0,
+    "pixel_0_1": 1960000.0,
+    "pixel_0_2": 1960000.0,
+    "pixel_1_0": 1960000.0,
+    "pixel_1_1": 1960000.0,
+    "pixel_1_2": 1960000.0,
+    "pixel_2_0": 1960000.0,
+    "pixel_2_1": 1960000.0,
+    "pixel_2_2": 1960000.0
+  },
+  "contact_nodes": {
+    "backplane": 784,
+    "pixel_0_0": 64,
+    "pixel_1_0": 64,
+    "pixel_2_0": 64,
+    "pixel_0_1": 64,
+    "pixel_1_1": 64,
+    "pixel_2_1": 64,
+    "pixel_0_2": 64,
+    "pixel_1_2": 64,
+    "pixel_2_2": 64
+  },
+  "contacts_disjoint": true,
+  "boundary_complete": true,
+  "readout_order": [
+    "pixel_0_0",
+    "pixel_1_0",
+    "pixel_2_0",
+    "pixel_0_1",
+    "pixel_1_1",
+    "pixel_2_1",
+    "pixel_0_2",
+    "pixel_1_2",
+    "pixel_2_2"
+  ],
+  "field_solved": false
+}

@@ -1,0 +1,19 @@
+{
+  "name": "MIP_DiamondPixel_random",
+  "kind": "toy_mip",
+  "description": "Random-entry, small-angle MIP tracks for the 3x3 diamond pixel detector.",
+  "pairs_per_um": 40.0,
+  "packets": 50,
+  "landau_sampling": true,
+  "landau_width_mev_per_um": 1.0e-5,
+  "fano_sampling": true,
+  "fano_factor": 0.115,
+  "position_range_um": {
+    "x": [100.0, 4400.0],
+    "y": [100.0, 4400.0]
+  },
+  "direction_sigma_mrad": {
+    "x": 20.0,
+    "y": 20.0
+  }
+}

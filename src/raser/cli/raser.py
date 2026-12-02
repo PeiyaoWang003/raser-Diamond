@@ -99,8 +99,99 @@ def _add_sweep(subparsers):
     parser.add_argument("-e","--energy_resolution", action="store_true",help="statistics of energy resolution")
     parser.add_argument("-s", "--sweep", help="sweep mode", type=str)
     parser.add_argument("-p", "--subfolder_path", help="subfolder path for sweep data", type=str)
+    parser.add_argument(
+        "--signal-root",
+        help="signal directory containing timestamp-angle/batch/*.root runs",
+    )
+    parser.add_argument(
+        "--analysis-path",
+        help="directory for energy-resolution PDFs, JSON and CSV output",
+    )
+    parser.add_argument(
+        "--electrode",
+        type=int,
+        default=0,
+        help="read amplified_waveform_<electrode> (default: 0)",
+    )
+    parser.add_argument(
+        "--peak-window-percent",
+        type=float,
+        default=5.0,
+        help="keep peaks within +/- this percentage of the median (default: 5)",
+    )
     parser.add_argument("det_name", help="name of the detector")
     _entry(parser, ".apps.sweep", "run", command="sweep", group="app")
+
+
+def _add_edep(subparsers):
+    parser = subparsers.add_parser(
+        "edep", help="energy-deposition and multi-particle statistics"
+    )
+    parser.add_argument("--root", required=True, help="signal ROOT directory")
+    parser.add_argument("--out", required=True, help="analysis output directory")
+    parser.add_argument(
+        "--pair-energy-ev", type=float, default=13.1,
+        help="electron-hole pair creation energy in eV",
+    )
+    parser.add_argument("--entry-side", choices=("top", "bottom"), default="top")
+    parser.add_argument("--max-track-events", type=int, default=30)
+    _entry(parser, ".apps.signal.analyze_edep", "run", command="edep", group="app")
+
+
+def _add_transport(subparsers):
+    parser = subparsers.add_parser(
+        "transport", help="plot carrier paths and trapping locations"
+    )
+    actions = parser.add_subparsers(dest="transport_action", required=True)
+
+    paths = actions.add_parser("paths", help="plot saved carrier paths")
+    paths.add_argument("--input", required=True)
+    paths.add_argument("--output", required=True)
+    paths.add_argument("--max-paths", type=int, default=200)
+    _entry(
+        paths,
+        ".apps.signal.analyze_transport",
+        "run",
+        command="transport",
+        group="app",
+    )
+
+    heatmap = actions.add_parser(
+        "capture-heatmap", help="plot a capture_positions CSV heatmap"
+    )
+    heatmap.add_argument("--input", required=True)
+    heatmap.add_argument("--output", required=True)
+    heatmap.add_argument("--bins", type=int, default=80)
+    heatmap.add_argument(
+        "--interface-depth-um", type=float, default=5.0,
+        help="interface depth from the top electrode in um",
+    )
+    _entry(
+        heatmap,
+        ".apps.signal.analyze_transport",
+        "run",
+        command="transport",
+        group="app",
+    )
+
+    spectra = actions.add_parser(
+        "defect-spectra", help="compare charge/energy spectra by defect model"
+    )
+    spectra.add_argument(
+        "--input", action="append", required=True, metavar="LABEL=PATH"
+    )
+    spectra.add_argument("--output", required=True)
+    spectra.add_argument("--column", default="amplified_charge")
+    spectra.add_argument("--tree", default="events")
+    spectra.add_argument("--bins", type=int, default=100)
+    spectra.add_argument("--tail-fwhm", type=float, default=1.5)
+    _entry(
+        spectra,
+        ".apps.signal.analyze_transport",
+        "run",
+        command="transport",
+        group="app",
+    )
 
 def _add_detector_source(parser, default_source):
     parser.add_argument("det_name", help="name of the detector")
@@ -111,6 +202,11 @@ def _add_detector_source(parser, default_source):
         help="signal source or beam configuration",
     )
     parser.add_argument("--config", help="run configuration")
+    parser.add_argument(
+        "--angle-deg",
+        type=float,
+        help="override the Geant4 source incidence angle relative to the detector normal",
+    )
     parser.add_argument("--field", help="field asset name")
     parser.add_argument("--run", help="run id")
     parser.add_argument(
@@ -421,6 +517,8 @@ def _add_public_parsers(subparsers):
 
     _add_lumi(subparsers)
     _add_sweep(subparsers)
+    _add_edep(subparsers)
+    _add_transport(subparsers)
     # parser_signal = subparsers.add_parser("signal", help="single signal simulation")
     # _add_detector_source(parser_signal, "decay/Sr90")
     parser_signal = subparsers.add_parser("signal", help="single signal simulation")

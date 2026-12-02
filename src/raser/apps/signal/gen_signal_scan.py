@@ -8,6 +8,7 @@
 '''
 import sys
 import os
+import csv
 from array import array
 import subprocess
 import json
@@ -31,6 +32,37 @@ from raser.supports.paths import optional_component_path
 from .runtime import apply_signal_plan
 from .draw_save import draw_drift_path
 from .runtime import build_current, build_interaction, is_toy_mip_source
+
+
+CAPTURE_FIELDS = (
+    "event", "carrier_type", "carrier_index", "step",
+    "x_um", "y_um", "z_um", "weight", "mode",
+)
+
+
+def _capture_csv_path(output_path, instance_number):
+    return os.path.join(output_path, "capture_positions_%s.csv" % instance_number)
+
+
+def _capture_writer(output_path, instance_number):
+    path = _capture_csv_path(output_path, instance_number)
+    stream = open(path, "w", newline="", encoding="utf-8")
+    writer = csv.DictWriter(stream, fieldnames=CAPTURE_FIELDS)
+    writer.writeheader()
+    return stream, writer
+
+
+def _write_capture_records(writer, event, my_current):
+    for system in (
+        getattr(my_current, "electron_system", None),
+        getattr(my_current, "hole_system", None),
+    ):
+        if system is None:
+            continue
+        for record in getattr(system, "capture_records", ()):
+            row = {name: record.get(name, "") for name in CAPTURE_FIELDS}
+            row["event"] = int(event)
+            writer.writerow(row)
 
 
 def _copy_histogram(target, source):
@@ -174,6 +206,10 @@ def _write_cce_event_stats(
         "par_out_x",
         "par_out_y",
         "par_out_z",
+        "source_incidence_angle_deg",
+        "particle_count",
+        "particle_sum_e_dep",
+        "particle_closure_error",
         "voltage",
         "irradiation_flux",
         "generated_pairs",
@@ -203,6 +239,32 @@ def _write_cce_event_stats(
     branches = {name: array("d", [0.0]) for name in fieldnames}
     for name, value in branches.items():
         event_tree.Branch(name, value, "%s/D"%(name))
+
+    particle_tree = ROOT.TTree(
+        "particle_edep", "Per-track energy-deposition statistics"
+    )
+    particle_event = array("i", [0])
+    particle_track = array("i", [0])
+    particle_parent = array("i", [0])
+    particle_steps = array("i", [0])
+    particle_e_dep = array("d", [0.0])
+    particle_eh_pairs = array("d", [0.0])
+    particle_angle = array("d", [float(
+        getattr(my_d, "g4_config", {}).get(
+            "source_incidence_angle_deg", float("nan")
+        )
+    )])
+    for name, value, leaf in (
+        ("event", particle_event, "event/I"),
+        ("track_id", particle_track, "track_id/I"),
+        ("parent_id", particle_parent, "parent_id/I"),
+        ("steps", particle_steps, "steps/I"),
+        ("e_dep_MeV", particle_e_dep, "e_dep_MeV/D"),
+        ("eh_pairs", particle_eh_pairs, "eh_pairs/D"),
+        ("source_incidence_angle_deg", particle_angle,
+         "source_incidence_angle_deg/D"),
+    ):
+        particle_tree.Branch(name, value, leaf)
 
     for event in range(start_n,end_n):
         print("run events number:%s"%(event))
@@ -240,11 +302,36 @@ def _write_cce_event_stats(
             "par_out_x": par_out[0],
             "par_out_y": par_out[1],
             "par_out_z": par_out[2],
+            "source_incidence_angle_deg": float(
+                getattr(my_d, "g4_config", {}).get(
+                    "source_incidence_angle_deg", float("nan")
+                )
+            ),
             "voltage": my_d.voltage,
             "irradiation_flux": my_d.irradiation_flux,
             "generated_pairs": my_current.generated_pairs,
             "generated_charge": my_current.generated_pairs * ELECTRON_CHARGE_C,
         }
+        track_events = getattr(my_g4, "track_steps", None)
+        tracks = (
+            track_events[batch]
+            if track_events is not None and batch < len(track_events)
+            else {}
+        )
+        particle_total = 0.0
+        for track_id, track_data in tracks.items():
+            energies = track_data["energies"]
+            particle_e_dep[0] = sum(float(value) for value in energies)
+            particle_total += particle_e_dep[0]
+            particle_event[0] = event
+            particle_track[0] = int(track_id)
+            particle_parent[0] = int(track_data.get("parent_id", 0))
+            particle_steps[0] = len(energies)
+            particle_eh_pairs[0] = particle_e_dep[0] * 1.0e6 / 13.1
+            particle_tree.Fill()
+        row["particle_count"] = len(tracks)
+        row["particle_sum_e_dep"] = particle_total
+        row["particle_closure_error"] = particle_total - float(row["e_dep"])
         collected_charge = 0.0
         for i in range(my_d.read_ele_num):
             # 分别读取空穴和电子电流，避免 sum_cu 被 ROOT 重名对象覆盖
@@ -371,6 +458,7 @@ def _write_cce_event_stats(
     run_tree.Fill()
     root_file.cd()
     event_tree.Write()
+    particle_tree.Write()
     run_tree.Write()
     root_file.Close()
     print("detection_efficiency=%s"% detection_efficiency,flush=True)
@@ -410,6 +498,7 @@ def batch_loop(
     output_path,
     store_waveforms=True,
     plot_samples=0,
+    write_cce_stats=False,
 ):
     """
     Description:
@@ -429,7 +518,9 @@ def batch_loop(
     ---------
         2021/09/07
     """
-    if not store_waveforms:
+    # CCE uses its dedicated scalar-statistics tree. Signal scans still run
+    # the compact event/step/particle loop when waveforms are disabled.
+    if write_cce_stats:
         _write_cce_event_stats(
             my_d,
             my_f,
@@ -440,12 +531,15 @@ def batch_loop(
             output_path,
         )
         return
-
     start_n = instance_number * total_events
     end_n = (instance_number + 1) * total_events
 
     effective_number = 0
     plot_events = _sample_plot_events(start_n, end_n, plot_samples)
+    # Keep capture positions only for explicit sample/single-signal runs.
+    capture_stream = capture_writer = None
+    if plot_samples > 0:
+        capture_stream, capture_writer = _capture_writer(output_path, instance_number)
 
     # datas that varies in each event
 
@@ -475,6 +569,64 @@ def batch_loop(
     tree.Branch("irradiation_flux", irradiation_array, "irradiation_flux/D")
     tree.Branch("g4experiment", g4_str)
     tree.Branch("amplifier", amplifier_str)
+
+    # Keep the Geant4 step-resolved energy deposition in a separate tree.
+    # The event-level ``e_dep`` branch above is only the sum over all steps;
+    # without this tree the depth profile cannot be reconstructed from ROOT
+    # output after the Geant4 object has been destroyed.
+    step_tree = ROOT.TTree("edep_steps", "Geant4 step-resolved energy deposition")
+    step_event = array('i', [0])
+    step_track = array('i', [0])
+    step_parent = array('i', [0])
+    step_index = array('i', [0])
+    step_x = array('d', [0.0])
+    step_y = array('d', [0.0])
+    step_z = array('d', [0.0])
+    step_e_dep = array('d', [0.0])
+    step_eh_pairs = array('d', [0.0])
+    step_path_um = array('d', [0.0])
+    step_depth_um = array('d', [0.0])
+    step_angle_deg = array('d', [float(
+        getattr(my_d, "g4_config", {}).get(
+            "source_incidence_angle_deg", float("nan")
+        )
+    )])
+    step_tree.Branch("event", step_event, "event/I")
+    step_tree.Branch("track_id", step_track, "track_id/I")
+    step_tree.Branch("parent_id", step_parent, "parent_id/I")
+    step_tree.Branch("step", step_index, "step/I")
+    step_tree.Branch("x_um", step_x, "x_um/D")
+    step_tree.Branch("y_um", step_y, "y_um/D")
+    step_tree.Branch("z_um", step_z, "z_um/D")
+    step_tree.Branch("e_dep_step_MeV", step_e_dep, "e_dep_step_MeV/D")
+    step_tree.Branch("eh_pairs", step_eh_pairs, "eh_pairs/D")
+    step_tree.Branch("path_um", step_path_um, "path_um/D")
+    step_tree.Branch("depth_um", step_depth_um, "depth_um/D")
+    step_tree.Branch("source_incidence_angle_deg", step_angle_deg,
+                     "source_incidence_angle_deg/D")
+
+    particle_tree = ROOT.TTree(
+        "particle_edep", "Per-track energy-deposition statistics"
+    )
+    particle_event = array('i', [0])
+    particle_track = array('i', [0])
+    particle_parent = array('i', [0])
+    particle_steps = array('i', [0])
+    particle_edep = array('d', [0.0])
+    particle_pairs = array('d', [0.0])
+    particle_angle = array('d', [float(
+        getattr(my_d, "g4_config", {}).get(
+            "source_incidence_angle_deg", float("nan")
+        )
+    )])
+    particle_tree.Branch("event", particle_event, "event/I")
+    particle_tree.Branch("track_id", particle_track, "track_id/I")
+    particle_tree.Branch("parent_id", particle_parent, "parent_id/I")
+    particle_tree.Branch("steps", particle_steps, "steps/I")
+    particle_tree.Branch("e_dep_MeV", particle_edep, "e_dep_MeV/D")
+    particle_tree.Branch("eh_pairs", particle_pairs, "eh_pairs/D")
+    particle_tree.Branch("source_incidence_angle_deg", particle_angle,
+                         "source_incidence_angle_deg/D")
 
     if store_waveforms:
         n_bins, time_start, time_end = _current_axis(my_d)
@@ -511,6 +663,9 @@ def batch_loop(
                 keep_drift_paths=event in plot_events,
             )
 
+            if capture_writer is not None:
+                _write_capture_records(capture_writer, event, my_current)
+
             if store_waveforms:
                 ele_current = Amplifier(
                     my_current.sum_cu,
@@ -535,11 +690,73 @@ def batch_loop(
 
             event_array[0] = event
             e_dep_array[0] = my_g4.edep_devices[event-start_n]
+            # ``particle_edep`` retains the track grouping from Geant4.  The
+            # event-level e_dep branch remains the sum over all tracks.
+            track_events = getattr(my_g4, "track_steps", None)
+            tracks = (
+                track_events[batch]
+                if track_events is not None and batch < len(track_events)
+                else {}
+            )
+            for track_id, track_data in tracks.items():
+                energies = track_data["energies"]
+                particle_event[0] = event
+                particle_track[0] = int(track_id)
+                particle_parent[0] = int(track_data.get("parent_id", 0))
+                particle_steps[0] = len(energies)
+                particle_edep[0] = sum(float(value) for value in energies)
+                particle_pairs[0] = particle_edep[0] * 1.0e6 / 13.1
+                particle_tree.Fill()
+
             # assume the list of electrons is sorted by particle injection trace
             # and all inside the active region of the detector
             selected_batch = getattr(my_g4, "selected_batch_number", batch)
             par_in_array[0], par_in_array[1], par_in_array[2] = my_g4.p_steps_current[selected_batch][0]
             par_out_array[0], par_out_array[1], par_out_array[2] = my_g4.p_steps_current[selected_batch][-1]
+
+            # Write one row per Geant4 step.  The carrier model uses the same
+            # energy_steps list and 13.1 eV pair-creation energy for diamond,
+            # so ``eh_pairs`` is directly usable for electron/hole source
+            # density plots.  ``path_um`` is the cumulative distance along
+            # the recorded track and is less ambiguous than z for oblique
+            # incidence; ``depth_um`` is the z displacement from the first
+            # recorded point (positive toward increasing z).
+            for track_id, track_data in tracks.items():
+                points = track_data["positions"]
+                energies = track_data["energies"]
+                n_steps = min(len(points), len(energies))
+                path_accum = 0.0
+                for step_number in range(n_steps):
+                    raw_point = points[step_number]
+                    point = [
+                        float(raw_point[0]) + my_d.l_x / 2.0,
+                        float(raw_point[1]) + my_d.l_y / 2.0,
+                        float(raw_point[2]) - getattr(my_g4, "init_tz_device", 0.0),
+                    ]
+                    if step_number > 0:
+                        raw_prev = points[step_number - 1]
+                        prev = [
+                            float(raw_prev[0]) + my_d.l_x / 2.0,
+                            float(raw_prev[1]) + my_d.l_y / 2.0,
+                            float(raw_prev[2]) - getattr(my_g4, "init_tz_device", 0.0),
+                        ]
+                        path_accum += (
+                            (float(point[0]) - float(prev[0])) ** 2
+                            + (float(point[1]) - float(prev[1])) ** 2
+                            + (float(point[2]) - float(prev[2])) ** 2
+                        ) ** 0.5
+                    step_event[0] = event
+                    step_track[0] = int(track_id)
+                    step_parent[0] = int(track_data.get("parent_id", 0))
+                    step_index[0] = step_number
+                    step_x[0] = float(point[0])
+                    step_y[0] = float(point[1])
+                    step_z[0] = float(point[2])
+                    step_e_dep[0] = float(energies[step_number])
+                    step_eh_pairs[0] = step_e_dep[0] * 1.0e6 / 13.1
+                    step_path_um[0] = path_accum
+                    step_depth_um[0] = float(point[2]) - float(points[0][2])
+                    step_tree.Fill()
 
             # Note: TTree.Fill() needs the binded variable (namely the address) to be valid and the same with Branch(), 
             # so don't put Fill() into other methods/functions!
@@ -566,8 +783,15 @@ def batch_loop(
         ".root",
     )
     file = ROOT.TFile(file_path, "RECREATE")
+    # Keep compact scan files compressed; no waveform histograms are written
+    # unless this is an explicit single/sample signal run.
+    file.SetCompressionLevel(6)
     tree.Write()
+    step_tree.Write()
+    particle_tree.Write()
     file.Close()
+    if capture_stream is not None:
+        capture_stream.close()
 
 def main(kwargs):
     det_name = kwargs['det_name']
@@ -644,7 +868,10 @@ def main(kwargs):
         # TODO: fix noise seed, add noise from ngspice .noise spectrum
         pass
     
-    store_waveforms = kwargs.get("workflow") != "cce"
+    is_cce = kwargs.get("workflow") == "cce"
+    # Keep current and amplified waveform branches for energy-resolution
+    # analysis. Capture-position CSV is controlled separately by plot_samples.
+    store_waveforms = not is_cce
     try:
         batch_loop(
             my_d,
@@ -656,6 +883,7 @@ def main(kwargs):
             kwargs["_run_batch_path"],
             store_waveforms=store_waveforms,
             plot_samples=kwargs.get("_signal_plot_samples", 0),
+            write_cce_stats=is_cce,
         )
     finally:
         my_g4.close()

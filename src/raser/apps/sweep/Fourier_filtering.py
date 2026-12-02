@@ -8,7 +8,7 @@ from scipy.signal import find_peaks
 def filter_sine(spectrum):
     time_length = len(spectrum)
     for spectrum_index in range(len(spectrum)):
-        if abs(spectrum[spectrum_index]/time_length) > 0.005:1
+        if abs(spectrum[spectrum_index]/time_length) > 0.005:
             spectrum[spectrum_index] = 0
             spectrum[spectrum_index-1] = 0
             try:
@@ -381,4 +381,5 @@ def mix_process(folder_path):
 
             
 
-mix_process(/afs/ihep.ac.cn/users/s/shaochangpu/raser1/raser-main/src/raser/components/data/meas/8.5/10v)
+# Example invocation (kept disabled so importing this module has no side effects):
+# mix_process(r"/afs/ihep.ac.cn/users/s/shaochangpu/raser1/raser-main/src/raser/components/data/meas/8.5/10v")

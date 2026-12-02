@@ -28,6 +28,7 @@ class Sr90PrimaryGeneratorAction(GeneralPrimaryGeneratorAction):
         par_type,
         par_energy,
         geant4_model,
+        par_num=1,
     ):
         super().__init__(
             par_in,
@@ -37,6 +38,7 @@ class Sr90PrimaryGeneratorAction(GeneralPrimaryGeneratorAction):
             par_type,
             par_energy,
             geant4_model,
+            par_num,
         )
         beam2 = g4b.G4ParticleGun(1)
         beam2.SetParticleEnergy(0.546 * g4b.MeV)
@@ -69,6 +71,7 @@ class TimeresActionInitialization(GeneralActionInitialization):
             self.par_type,
             self.par_energy,
             self.geant4_model,
+            self.par_num,
         )
         self.actions.append(primary_action)
         self.SetUserAction(primary_action)
@@ -85,6 +88,8 @@ class TimeresActionInitialization(GeneralActionInitialization):
             self.p_steps,
             self.energy_steps,
             self.events_angles,
+            self.track_edep,
+            self.track_steps,
         )
         self.actions.append(event_action)
         self.SetUserAction(event_action)

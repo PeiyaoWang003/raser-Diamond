@@ -15,6 +15,7 @@
 # import numpy as np
 
 # from . import initial
+from .physics_diamond_intrinsic import continue_intrinsic
 # from . import physics_drift_diffusion
 # from .create_parameter import delete_init
 # from raser.supports.output import output
@@ -264,14 +265,6 @@ class loop_section:
     #         ("Holes", "__backup_Holes"),
     #     )
 
-        for solution_name, backup_name in backup_pairs:
-            devsim.set_node_values(
-                device=self.device,
-                region=self.region,
-                name=solution_name,
-                init_from=backup_name,
-            )
-
     def initial_solver(
         self,
         contact,
@@ -327,7 +320,7 @@ class loop_section:
 
             is_diamond_irradiation = (
                 irradiation_model
-                in ("Diamond", "Diamond3Level")
+                in ("CommonDefect", "Diamond", "Diamond3Level")
                 and float(irradiation_flux or 0.0) > 0.0
             )
 
@@ -352,6 +345,19 @@ class loop_section:
                     "maximum_iterations_Initial"
                 ],
             )
+
+            if irradiation_model == "DiamondIntrinsic":
+                def solve_intrinsic_step():
+                    devsim.solve(
+                        type="dc",
+                        absolute_error=self.paras["absolute_error_Initial"],
+                        relative_error=self.paras["relative_error_Initial"],
+                        maximum_iterations=self.paras["maximum_iterations_Initial"],
+                    )
+                continue_intrinsic(
+                    self.device, self.region, solve_intrinsic_step,
+                    self._save_converged_state, self._restore_converged_state,
+                )
 
             # 逐步增加辐照缺陷浓度
             if is_diamond_irradiation:

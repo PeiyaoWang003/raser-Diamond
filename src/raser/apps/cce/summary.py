@@ -28,6 +28,7 @@ TRUTH_COLUMNS = {
     "par_out_x",
     "par_out_y",
     "par_out_z",
+    "source_incidence_angle_deg",
 }
 RUN_COLUMNS = {"voltage", "irradiation_flux"}
 
@@ -100,6 +101,19 @@ def _stats(values):
     }
 
 
+def _energy_resolution(values):
+    """Return Gaussian FWHM/mean for the collected-charge spectrum."""
+    values = np.asarray(values, dtype=np.float64)
+    values = values[np.isfinite(values)]
+    if values.size < 2:
+        return None
+    mean = float(np.mean(values))
+    if mean == 0.0:
+        return None
+    sigma = float(np.std(values))
+    return float(2.0 * np.sqrt(2.0 * np.log(2.0)) * sigma / abs(mean))
+
+
 def _summary(columns):
     names = columns.keys()
     result = {
@@ -122,6 +136,12 @@ def _summary(columns):
         else:
             group = "intermediate"
         result[group][name] = _stats(values)
+    # This is the same FWHM/mean quantity used by the sweep analysis, but it
+    # is written into every CCE run so an angle/defect comparison does not
+    # require a second waveform reader.
+    result["measured"]["energy_resolution_fwhm_over_mean"] = (
+        _energy_resolution(_column(columns, "amplified_charge"))
+    )
     return result
 
 
@@ -213,6 +233,10 @@ def collect(kwargs):
 
     preview_paths = _plot_with_existing_functions(columns, output_path)
     print(f"CCE summary entries: {summary['events']}")
+    print(
+        "CCE energy resolution (FWHM/mean): "
+        f"{summary['measured']['energy_resolution_fwhm_over_mean']}"
+    )
     print(f"CCE summary stats: {output_path / 'cce_summary_stats.json'}")
     for preview_path in preview_paths:
         print(f"CCE summary preview: {preview_path}")

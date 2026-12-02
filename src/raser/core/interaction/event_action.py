@@ -12,7 +12,19 @@ import numpy as np
 
 class GeneralEventAction(g4b.G4UserEventAction):
     "My Event Action"
-    def __init__(self, runAction, point_in, point_out, eventIDs, edep_devices, p_steps, energy_steps, events_angles,):
+    def __init__(
+        self,
+        runAction,
+        point_in,
+        point_out,
+        eventIDs,
+        edep_devices,
+        p_steps,
+        energy_steps,
+        events_angles,
+        track_edep=None,
+        track_steps=None,
+    ):
         super().__init__()
         self.fRunAction = runAction
         self.point_in = point_in
@@ -23,12 +35,17 @@ class GeneralEventAction(g4b.G4UserEventAction):
         self.p_steps = p_steps
         self.energy_steps = energy_steps
         self.events_angles = events_angles
+        self.track_edep = track_edep
+        self.track_steps = track_steps
 
     def BeginOfEventAction(self, event):
         self.edep_device= 0.0
         self.event_angle = 0.0
         self.p_step = []
         self.energy_step = []
+        self.track_energy_steps = {}
+        self.track_position_steps = {}
+        self.track_parent_ids = {}
 
     def EndOfEventAction(self, event):
         eventID = event.GetEventID()
@@ -43,13 +60,37 @@ class GeneralEventAction(g4b.G4UserEventAction):
 
         #print("Detector: total energy:", g4b.G4BestUnit(self.edep_device, "Energy"), end="")
 
-    def RecordDevice(self, edep,point_in, point_out):
+    def RecordDevice(self, edep, point_in, point_out, track_id=0, parent_id=0):
         self.edep_device += edep
-        self.p_step.append([point_in.getX()*1000,
-                           point_in.getY()*1000,point_in.getZ()*1000])
+        point = [
+            point_in.getX() * 1000,
+            point_in.getY() * 1000,
+            point_in.getZ() * 1000,
+        ]
+        self.p_step.append(point)
         self.energy_step.append(edep)
+        track_id = int(track_id)
+        self.track_energy_steps.setdefault(track_id, []).append(float(edep))
+        self.track_position_steps.setdefault(track_id, []).append(point)
+        self.track_parent_ids.setdefault(track_id, int(parent_id))
 
     def save_geant4_events(self,eventID):
+        if self.track_edep is not None:
+            self.track_edep.append(
+                {track_id: list(energies)
+                 for track_id, energies in self.track_energy_steps.items()}
+            )
+        if self.track_steps is not None:
+            self.track_steps.append(
+                {
+                    track_id: {
+                        "positions": [list(point) for point in self.track_position_steps[track_id]],
+                        "energies": list(self.track_energy_steps[track_id]),
+                        "parent_id": self.track_parent_ids.get(track_id, 0),
+                    }
+                    for track_id in self.track_position_steps
+                }
+            )
         if len(self.p_step)>0:
             self.eventIDs.append(eventID)
             self.edep_devices.append(self.edep_device)

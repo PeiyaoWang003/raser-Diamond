@@ -30,3 +30,28 @@ Signal stores interaction data, electrode currents, and frontend waveforms for
 each event. Applications such as [Charge collection](cce.md) and
 [Time resolution](timeres.md) may use this calculation with their own setup
 and analysis definitions.
+
+Add `par_num` to a Source to emit multiple primary particles in one Geant4
+event; it defaults to 1 when omitted:
+
+```json
+"par_num": 3
+```
+
+The ROOT output contains a `particle_edep` tree with one row per Geant4
+`track_id` and an `edep_steps` tree with the corresponding step positions and
+deposited energies. The event total remains in `e_dep`. Export CSV statistics
+and check the per-event closure with:
+
+```bash
+raser edep \
+  --root work/MIM-Diamond/signal \
+  --out work/MIM-Diamond/edep_analysis
+```
+
+`particle_summary.csv` contains per-track values and
+`particle_event_summary.csv` compares their sum with `e_dep`; the
+`closure_error_MeV` column should be close to zero.
+
+For a direct single `signal` run, the same two tables are written to the run
+directory as `particle_edep.csv` and `particle_event_edep.csv`.

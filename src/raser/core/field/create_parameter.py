@@ -3,6 +3,7 @@ import math
 import devsim
 
 from . import model_create
+from .physics_diamond_intrinsic import configure_intrinsic
 
 '''  
 Description:  This module creates various physical and material parameters.
@@ -224,6 +225,8 @@ def create_parameter(MyDetector, device, region):
         CreateGasConstant(T, device, region)
     elif devsim.get_material(device=device, region=region) == "Diamond":
         CreateDiamondConstant(T, device, region)
+        if MyDetector.device_dict.get("irradiation", {}).get("irradiation_model") == "DiamondIntrinsic":
+            configure_intrinsic(device, region, MyDetector.device_dict["diamond_intrinsic"])
 
     if "parameter" in MyDetector.device_dict:
         devsim.set_parameter(device=device, region=region,
@@ -242,6 +245,16 @@ def create_parameter(MyDetector, device, region):
     region=region,
     name="U_const_value",
     value=u_const_value,
+    )
+
+    carrier_floor = float(MyDetector.device_dict.get("carrier_floor", 1.0))
+    if not math.isfinite(carrier_floor) or carrier_floor <= 0.0:
+        raise ValueError("carrier_floor must be finite and positive")
+    devsim.set_parameter(
+        device=device,
+        region=region,
+        name="CarrierFloor",
+        value=carrier_floor,
     )
 
     devsim.set_parameter(

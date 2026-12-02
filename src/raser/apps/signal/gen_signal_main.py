@@ -12,6 +12,13 @@ import array
 import time
 import subprocess
 import json
+import csv
+
+
+CAPTURE_FIELDS = (
+    "event", "carrier_type", "carrier_index", "step",
+    "x_um", "y_um", "z_um", "weight", "mode",
+)
 
 import ROOT
 ROOT.gROOT.SetBatch(True)
@@ -26,6 +33,71 @@ from .draw_save import energy_deposition, draw_drift_path
 from .runtime import apply_signal_plan
 from .runtime import build_current
 from .runtime import build_interaction
+
+
+def _write_particle_edep_stats(my_g4, output_path):
+    """Write per-track and per-event deposition for a direct signal run."""
+    track_events = getattr(my_g4, "track_steps", None)
+    if track_events is None:
+        return
+    os.makedirs(output_path, exist_ok=True)
+    particle_path = os.path.join(output_path, "particle_edep.csv")
+    event_path = os.path.join(output_path, "particle_event_edep.csv")
+    event_rows = []
+    with open(particle_path, "w", newline="", encoding="utf-8") as stream:
+        fields = ["event", "track_id", "parent_id", "steps", "e_dep_MeV", "eh_pairs"]
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        for event, tracks in enumerate(track_events):
+            total = 0.0
+            for track_id, track_data in tracks.items():
+                energy = sum(float(value) for value in track_data["energies"])
+                total += energy
+                writer.writerow({
+                    "event": event,
+                    "track_id": track_id,
+                    "parent_id": track_data.get("parent_id", 0),
+                    "steps": len(track_data["energies"]),
+                    "e_dep_MeV": energy,
+                    "eh_pairs": energy * 1.0e6 / 13.1,
+                })
+            event_total = (
+                my_g4.edep_devices[event]
+                if event < len(my_g4.edep_devices) else float("nan")
+            )
+            event_rows.append({
+                "event": event,
+                "particles": len(tracks),
+                "sum_particle_e_dep_MeV": total,
+                "event_e_dep_MeV": event_total,
+                "closure_error_MeV": total - event_total,
+            })
+    with open(event_path, "w", newline="", encoding="utf-8") as stream:
+        fields = [
+            "event", "particles", "sum_particle_e_dep_MeV",
+            "event_e_dep_MeV", "closure_error_MeV",
+        ]
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(event_rows)
+
+
+def _write_capture_records(my_current, output_path):
+    """Write diagnostic trapping locations for a direct signal run."""
+    path = os.path.join(output_path, "capture_positions.csv")
+    with open(path, "w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=CAPTURE_FIELDS)
+        writer.writeheader()
+        for system in (
+            getattr(my_current, "electron_system", None),
+            getattr(my_current, "hole_system", None),
+        ):
+            if system is None:
+                continue
+            for record in getattr(system, "capture_records", ()):
+                row = {name: record.get(name, "") for name in CAPTURE_FIELDS}
+                row["event"] = int(row.get("event") or 0)
+                writer.writerow(row)
 
 
 def main(kwargs):
@@ -106,6 +178,8 @@ def main(kwargs):
         )
 
         path = kwargs["_run_path"]
+        _write_particle_edep_stats(my_g4, path)
+        _write_capture_records(my_current, path)
         #energy_deposition(my_g4)   # Draw Geant4 depostion distribution
         draw_drift_path(my_d,my_g4,my_f,my_current,path)
         my_current.draw_currents(path) # Draw current

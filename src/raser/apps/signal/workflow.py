@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,54 @@ def _work(kwargs) -> dict:
         "jobs": jobs,
         "seed": int(kwargs.get("seed") or 0),
     }
+
+
+def _apply_incidence_angle(source: dict[str, Any], angle_deg: float) -> None:
+    """Rotate a straight source track about the detector normal.
+
+    Geant4 source configurations use ``par_in`` and ``par_out`` in microns.
+    For the planar diamond geometry the normal is the z axis.  We retain the
+    entrance point and the z span, then add the requested x displacement so
+    that ``atan(|dx/dz|)`` equals ``angle_deg``.  An existing horizontal
+    direction supplies the azimuth; otherwise +x is used.
+    """
+    if not isinstance(source, dict):
+        raise TypeError("source configuration must be a JSON object")
+
+    angle = float(angle_deg)
+    if not math.isfinite(angle) or angle < 0.0 or angle >= 90.0:
+        raise ValueError("angle_deg must be finite and in the range [0, 90)")
+
+    par_in = source.get("par_in")
+    par_out = source.get("par_out")
+    if not (
+        isinstance(par_in, (list, tuple))
+        and isinstance(par_out, (list, tuple))
+        and len(par_in) >= 3
+        and len(par_out) >= 3
+    ):
+        raise ValueError("source must define 3D par_in and par_out points")
+
+    z_span = float(par_out[2]) - float(par_in[2])
+    if z_span == 0.0:
+        raise ValueError("cannot apply incidence angle to a zero z-span source")
+
+    old_dx = float(par_out[0]) - float(par_in[0])
+    old_dy = float(par_out[1]) - float(par_in[1])
+    horizontal_norm = math.hypot(old_dx, old_dy)
+    if horizontal_norm == 0.0:
+        azimuth_x, azimuth_y = 1.0, 0.0
+    else:
+        azimuth_x = old_dx / horizontal_norm
+        azimuth_y = old_dy / horizontal_norm
+
+    horizontal_span = abs(z_span) * math.tan(math.radians(angle))
+    source["par_out"] = [
+        float(par_in[0]) + azimuth_x * horizontal_span,
+        float(par_in[1]) + azimuth_y * horizontal_span,
+        float(par_out[2]),
+    ]
+    source["source_incidence_angle_deg"] = angle
 
 def build_plan(
     kwargs,
@@ -91,6 +140,8 @@ def build_plan(
         or default_source
         or defaults["source"]
     )
+    if kwargs.get("angle_deg") is not None:
+        _apply_incidence_angle(source, kwargs["angle_deg"])
 
     afe_path, afe = load_component(
         "afe",

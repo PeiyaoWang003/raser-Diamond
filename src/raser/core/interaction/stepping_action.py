@@ -14,8 +14,17 @@ class GeneralSteppingAction(g4b.G4UserSteppingAction):
         point_post = step.GetPostStepPoint() 
         point_in   = point_pre.GetPosition()
         point_out  = point_post.GetPosition()
+        track = step.GetTrack()
+        track_id = int(track.GetTrackID())
+        parent_id = int(track.GetParentID())
         volume = step.GetPreStepPoint().GetTouchable().GetVolume().GetLogicalVolume()
         self.volume_name = volume.GetName()
 
         if self.volume_name == "Device": # important, no if => no signal
-            self.fEventAction.RecordDevice(edep,point_in,point_out)
+            self.fEventAction.RecordDevice(
+                edep,
+                point_in,
+                point_out,
+                track_id=track_id,
+                parent_id=parent_id,
+            )

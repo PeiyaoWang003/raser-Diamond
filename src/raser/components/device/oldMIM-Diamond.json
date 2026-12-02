@@ -1,0 +1,177 @@
+{
+  "det_name": "MIM-Diamond",
+  "det_model": "planar",
+  "material": "Diamond",
+  "subfolder_path" : "/mnt/d/newraser/raser-main/work/MIM-Diamond/signal/0energy/batch/",
+  "l_x": 4500,
+  "l_y": 4500,
+  "l_z": 500,
+
+  "doping": {
+    "Acceptors": "0",
+    "Donors": "0"
+  },
+
+  "bias": {
+    "electrode": "top",
+    "voltage": 300.0
+  },
+  "irradiation": {
+    "irradiation_model": "Diamond3Level",
+    "irradiation_flux": 0
+  },
+  "temperature": 300.0,
+
+  "U_const": 0.0,
+  "enable_trapping": true,
+  "electron_lifetime": 5.0e-8,
+  "hole_lifetime": 5.0e-8,
+  "trapping_model": {
+    "enabled": true,
+    "mode": "stochastic",
+    "random_seed": 20261010,
+    "trapping_rate_scale": {
+      "electron": 1.0,
+      "hole": 1.0
+    },
+    "electron_release_time": 5.0e-8,
+    "hole_release_time": 5.0e-8,
+
+    "stochastic_lifetime": true,
+    "max_release_cycles": 8
+  },
+  "electrical": {
+    "bulk_capacitance_pF": 25.0
+  },
+
+  "field_source": "devsim",
+  "field_dimension": 2,
+  "default_dimension": 2,
+
+  "area_factor": 1,
+
+  "read_out_contact": [
+    {
+      "x_span": 0,
+      "y_span": 0,
+      "name": "top"
+    }
+  ],
+
+  "mesh": {
+    "2D_mesh": {
+      "mesh_line": [
+        {
+          "dir": "x",
+          "pos": -0.01,
+          "ps": 0.001
+        },
+        {
+          "dir": "x",
+          "pos": 0.0,
+          "ps": 0.00001
+        },
+        {
+          "dir": "x",
+          "pos": 0.0001,
+          "ps": 0.0001
+        },
+        {
+          "dir": "x",
+          "pos": 0.005,
+          "ps": 0.001
+        },
+        {
+          "dir": "x",
+          "pos": 0.025,
+          "ps": 0.005
+        },
+        {
+          "dir": "x",
+          "pos": 0.045,
+          "ps": 0.001
+        },
+        {
+          "dir": "x",
+          "pos": 0.0499,
+          "ps": 0.0001
+        },
+        {
+          "dir": "x",
+          "pos": 0.05,
+          "ps": 0.00001
+        },
+        {
+          "dir": "x",
+          "pos": 0.06,
+          "ps": 0.001
+        },
+
+        {
+          "dir": "y",
+          "pos": 0.0,
+          "ps": 0.001
+        },
+        {
+          "dir": "y",
+          "pos": 0.45,
+          "ps": 0.001
+        }
+      ],
+
+      "region": [
+        {
+          "material": "air",
+          "region": "bottom_air",
+          "xl": -0.01,
+          "xh": 0.0,
+          "yl": 0.0,
+          "yh": 0.45
+        },
+        {
+          "material": "Diamond",
+          "region": "MIM-Diamond",
+          "xl": 0.0,
+          "xh": 0.05,
+          "yl": 0.0,
+          "yh": 0.45
+        },
+        {
+          "material": "air",
+          "region": "top_air",
+          "xl": 0.05,
+          "xh": 0.06,
+          "yl": 0.0,
+          "yh": 0.45
+        }
+      ],
+
+      "contact": [
+        {
+          "name": "bot",
+          "material": "metal",
+          "region": "MIM-Diamond",
+          "xl": 0.0,
+          "xh": 0.0,
+          "yl": 0.0,
+          "yh": 0.45,
+          "bloat": 0.000001,
+          "carrier_floor": 1e-27,
+          "contact_type": "Ohmic"
+        },
+        {
+          "name": "top",
+          "material": "metal",
+          "region": "MIM-Diamond",
+          "xl": 0.05,
+          "xh": 0.05,
+          "yl": 0.0,
+          "yh": 0.45,
+          "bloat": 0.000001,
+          "carrier_floor": 1e-27,
+          "contact_type": "Ohmic"
+        }
+      ]
+    }
+  }
+}

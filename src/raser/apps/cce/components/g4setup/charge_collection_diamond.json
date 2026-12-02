@@ -45,7 +45,7 @@
     "world": "G4_Galactic",
     "par_type": "alpha",
     "par_energy": 5.48,
-    "maxstep": 2,
+    "maxstep": 1,
     "g4_vis": false,
     "par_in": [0, 0, 500],
     "par_out": [0, 0, 0]
